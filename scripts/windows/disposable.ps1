@@ -12,6 +12,7 @@ $profilePath = Assert-ClipHostedRunner -DisposableGitHubRunner:$DisposableGitHub
 if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') { throw 'Requires pwsh -STA' }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 if ([IO.Path]::GetFileName($Exe) -ne 'ClipRiva.exe') { throw 'Unexpected executable' }
+. "$PSScriptRoot/quick-check.ps1"
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 Add-Type -TypeDefinition @"
 using System;
@@ -32,8 +33,7 @@ public static class QAClip {
       events[i++] = new Input { type=1, scan=c, flags=4 }; // KEYEVENTF_UNICODE
       events[i++] = new Input { type=1, scan=c, flags=6 }; // + KEYEVENTF_KEYUP
     }
-    if (window == IntPtr.Zero || GetForegroundWindow() != window ||
-        GetWindowThreadProcessId(window, out uint owner) == 0 || owner != expected ||
+    if (!Active(window, expected) ||
         SendInput(4, events, Marshal.SizeOf<Input>()) != 4) throw new Exception("Query input failed");
   }
   [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr w,int id,uint mod,uint key);
@@ -41,7 +41,35 @@ public static class QAClip {
   [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr w);
   [DllImport("user32.dll")] public static extern bool CloseClipboard();
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+  delegate bool EnumProc(IntPtr w, IntPtr param);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr param);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+  static extern int GetWindowText(IntPtr w, System.Text.StringBuilder text, int size);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w, uint flags);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
+  public static bool Top(IntPtr w) => w != IntPtr.Zero && GetAncestor(w, 2) == w;
+  public static bool Visible(IntPtr w) => IsWindowVisible(w) && !IsIconic(w);
+  public static bool Active(IntPtr w, uint expected) =>
+    Top(w) && Visible(w) && GetWindowThreadProcessId(w, out uint owner) != 0 &&
+    owner == expected && GetForegroundWindow() == w;
+
+  // Match the configured top-level title only inside this instance. Include
+  // hidden windows in the count so loss of visibility is reported separately.
+  public static int QuickWindows(uint expected, out IntPtr target) {
+    IntPtr found = IntPtr.Zero;
+    int count = 0;
+    if (!EnumWindows((w, _) => {
+      if (GetWindowThreadProcessId(w, out uint owner) != 0 && owner == expected) {
+        var title = new System.Text.StringBuilder(64);
+        GetWindowText(w, title, title.Capacity);
+        if (title.ToString() == "ClipRiva 快速搜索") { count++; found = w; }
+      }
+      return true;
+    }, IntPtr.Zero)) throw new Exception("Window enumeration failed");
+    target = count == 1 ? found : IntPtr.Zero;
+    return count;
+  }
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int how);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w,out uint pid);
 }
@@ -60,11 +88,11 @@ function Wait-ClipCondition([scriptblock]$Condition) {
 function Assert-ClipOwner([IntPtr]$Window) {
   [uint32]$owner = 0
   [void][QAClip]::GetWindowThreadProcessId($Window,[ref]$owner)
-  if (!$Window -or $owner -ne $script:child.Id) { throw 'Unexpected foreground process' }
+  if ($Window -eq [IntPtr]::Zero -or $owner -ne $script:child.Id) { throw 'Unexpected foreground process' }
 }
 function Assert-ClipForeground {
   Assert-ClipOwner $script:window
-  if ([QAClip]::GetForegroundWindow() -ne $script:window) { throw 'Unexpected foreground window' }
+  if (![QAClip]::Active($script:window,$script:child.Id)) { throw 'Unexpected foreground window' }
 }
 function Send-ClipTestKey([string]$Keys) {
   Assert-ClipForeground
@@ -77,33 +105,100 @@ function Find-ClipControl([string]$Name) {
   $cond = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
   $ui.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond)
 }
-function Test-ClipResults([int]$Count) {
-  Assert-ClipForeground
-  $ui = [Windows.Automation.AutomationElement]::FromHandle($script:window)
-  $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
-  $buttons = $ui.FindAll([Windows.Automation.TreeScope]::Descendants,$byName)
-  $usable = 0
+function Find-ClipNodes($Root, [string]$Name) {
+  $filter = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Name)
+  return ,$Root.FindAll([Windows.Automation.TreeScope]::Descendants,$filter)
+}
+function Read-ClipQuick($State, [int]$Count) {
+  $w = [IntPtr]::Zero
+  $State.windows = [QAClip]::QuickWindows($script:child.Id,[ref]$w)
+  if ($State.windows -ne 1 -or $w -eq [IntPtr]::Zero -or $w -eq $script:main) { return }
+  if ($script:window -eq [IntPtr]::Zero) { $script:window = $w }
+  [uint32]$owner = 0
+  [void][QAClip]::GetWindowThreadProcessId($w,[ref]$owner)
+  $State.target = $w -eq $script:window
+  $State.owner = $owner -eq $script:child.Id
+  $State.top = [QAClip]::Top($w)
+  $State.visible = [QAClip]::Visible($w)
+  $State.fg = [QAClip]::GetForegroundWindow() -eq $w
+  if (!$State.target -or !$State.owner -or !$State.top -or !$State.visible -or !$State.fg) { return }
+
+  $scope = [Windows.Automation.TreeScope]::Descendants
+  $all = [Windows.Automation.Condition]::TrueCondition
+  $root = [Windows.Automation.AutomationElement]::FromHandle($w)
+  $State.rootNodes = $root.FindAll($scope,$all).Count
+  $State.rootRead = $true
+  $fields = Find-ClipNodes $root '搜索历史'
+  $State.inputs = $fields.Count
+  if (!$State.rootNodes -or $State.inputs -ne 1) { return }
+  $field = $fields[0]
+  $State.focus = $field.Current.HasKeyboardFocus
+  $State.enabled = $field.Current.IsEnabled
+  $State.onScreen = !$field.Current.IsOffscreen
+  if ($field.Current.ControlType -ne [Windows.Automation.ControlType]::Edit) { return }
+
+  # Anchor the current input to its WebView document and native top-level
+  # window. A disconnected provider can still report focus and old results.
+  $walker = [Windows.Automation.TreeWalker]::RawViewWalker
+  $node = $field
+  $doc = $null
+  for ($depth=0; $depth -lt 48; $depth++) {
+    $node = $walker.GetParent($node)
+    if (!$node) { break }
+    if (!$doc -and $node.Current.ControlType -eq [Windows.Automation.ControlType]::Document) { $doc = $node }
+    if ($node.Current.NativeWindowHandle -eq $w.ToInt64()) {
+      $State.ancestry = $null -ne $doc
+      break
+    }
+  }
+  if (!$State.ancestry) { return }
+  $State.docVisible = !$doc.Current.IsOffscreen
+  $State.docNodes = $doc.FindAll($scope,$all).Count
+  $State.docRead = $true
+  $edits = Find-ClipNodes $doc '搜索历史'
+  $State.live = $edits.Count -eq 1 -and [Windows.Automation.Automation]::Compare($field,$edits[0])
+  if (!$State.live -or !$State.docVisible) { return }
+
+  $buttons = Find-ClipNodes $doc '恢复到剪贴板'
+  $State.buttons = $buttons.Count
   foreach ($button in $buttons) {
     $item = $button.Current
     if ($item.ControlType -eq [Windows.Automation.ControlType]::Button -and
-        $item.IsEnabled -and !$item.IsOffscreen) { $usable++ }
+        $item.IsEnabled -and !$item.IsOffscreen) { $State.usable++ }
   }
-  $filtered = $Count -eq 1
-  $query = if ($filtered) { '纸船' } else { '' }
-  $label = if ($filtered) { '匹配结果，1 条' } else { '快速搜索，2 条' }
-  $applied = $value.Current.Value -ceq $query
-  $focused = $inputBox.Current.HasKeyboardFocus
-  $clear = $null -ne (Find-ClipControl '清除搜索')
-  $region = $null -ne (Find-ClipControl $label)
-  $loading = $null -ne (Find-ClipControl '正在读取')
-  $empty = $null -ne (Find-ClipControl '没有匹配的记录')
-  $failed = $null -ne (Find-ClipControl '本地数据读取失败，请重试')
-  $script:detail = "input=$applied focus=$focused clear=$clear region=$region loading=$loading empty=$empty error=$failed buttons=$($buttons.Count) usable=$usable"
-  if ($failed) { throw 'Search IPC failed' }
-  # A provider may omit the region node. Always require the actual enabled
-  # buttons, the React-controlled clear action and the focused input.
-  return $applied -and $focused -and ($clear -eq $filtered) -and !$loading -and !$empty -and
-    $buttons.Count -eq $Count -and $usable -eq $Count
+  $query = if ($Count -eq 1) { '纸船' } else { '' }
+  $label = if ($Count -eq 1) { '匹配结果，1 条' } else { '快速搜索，2 条' }
+  $State.clear = (Find-ClipNodes $doc '清除搜索').Count -gt 0
+  $State.region = (Find-ClipNodes $doc $label).Count -gt 0
+  $State.loading = (Find-ClipNodes $doc '正在读取').Count -gt 0
+  $State.empty = (Find-ClipNodes $doc '没有匹配的记录').Count -gt 0
+  $State.error = (Find-ClipNodes $doc '本地数据读取失败，请重试').Count -gt 0
+  $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+  $State.input = $value.Current.Value -ceq $query
+  $docId = $doc.GetRuntimeId()
+  $fieldId = $field.GetRuntimeId()
+  if (!$docId.Length -or !$fieldId.Length) { return }
+  $identity = ($docId -join ',') + '/' + ($fieldId -join ',')
+  # Reconnect after reading results. Neither a retained document nor a
+  # previously focused edit is proof that this window is still usable.
+  $fresh = [Windows.Automation.AutomationElement]::FromHandle($w)
+  $now = Find-ClipNodes $fresh '搜索历史'
+  $State.connected = $now.Count -eq 1 -and [Windows.Automation.Automation]::Compare($field,$now[0])
+  if (!$State.connected) { return }
+  $State.stillActive = $now[0].Current.HasKeyboardFocus -and !$now[0].Current.IsOffscreen -and
+    $now[0].Current.IsEnabled -and !$doc.Current.IsOffscreen -and [QAClip]::Active($w,$script:child.Id)
+  return @{ Field=$now[0]; Identity=$identity }
+}
+function Wait-ClipQuick([int]$Expected) {
+  Wait-ClipCondition {
+    try { return $null -ne (Get-ClipQuickField $Expected) }
+    catch [Windows.Automation.ElementNotAvailableException] {
+      # A row vanished during enumeration. Discard the entire sample. A
+      # timeout or a provider error at the actual action remains fatal.
+      $script:invalidated++
+      return $false
+    }
+  }
 }
 function Invoke-ClipControl([string]$Name) {
   Wait-ClipCondition { $null -ne (Find-ClipControl $Name) }
@@ -117,7 +212,6 @@ function Start-ClipPreview {
   $script:main = $script:window = $script:child.MainWindowHandle
   Assert-ClipOwner $script:main
   [void][QAClip]::ShowWindow($script:main,5)
-  [void][QAClip]::SetForegroundWindow($script:main)
 }
 function Test-ClipCount([int]$Count) {
   # Do not select or print any history content. Check rows and write-back loops.
@@ -139,6 +233,8 @@ print(int(rows == (2,1,1) and events == 2))
   return $LASTEXITCODE -eq 0 -and $result -eq '1'
 }
 $detail = ''
+$invalidated = 0
+$querySent = $enterSent = $false
 $stage = 'register conflict'
 $nullHandle = [IntPtr]::Zero
 if (![QAClip]::RegisterHotKey($nullHandle,7024,6,32)) { throw 'Cannot reserve default chord' }
@@ -171,30 +267,32 @@ try {
   if (!(Test-ClipFixtures 0)) { throw 'Fixture mismatch' }
   $stage = 'C01 hotkey and quick input'
   Send-ClipTestKey '^+j'
-  Wait-ClipCondition { [QAClip]::GetForegroundWindow() -ne $script:main }
-  $script:window = [QAClip]::GetForegroundWindow()
-  Assert-ClipOwner $script:window
-  Wait-ClipCondition { $null -ne (Find-ClipControl '搜索历史') }
-  $inputBox = Find-ClipControl '搜索历史'
-  $inputBox.SetFocus()
-  $value = $inputBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+  $script:quickIdentity = $null
+  $script:window = [IntPtr]::Zero
+  # The app focuses search on open. Asking UIA to focus it again can detach
+  # the accessible tree. Wait for readiness, then recheck at each action.
   $stage = 'C01 two unfiltered actions'
-  Wait-ClipCondition { Test-ClipResults 2 }
-  Write-Output "C01 initial $detail"
+  Wait-ClipQuick 2
+  Write-Output "C01 initial invalidated=$invalidated $detail"
   $stage = "C01 $QueryDriver input"
-  Assert-ClipForeground
-  if (!$inputBox.Current.HasKeyboardFocus) { throw 'Search lost focus' }
+  $field = Get-ClipQuickField 2
+  if (!$field) { throw 'Quick window changed before input' }
   if ($QueryDriver -eq 'ValuePattern') {
+    $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    Assert-ClipForeground
+    if (!$field.Current.HasKeyboardFocus -or $field.Current.IsOffscreen) { throw 'Search lost focus' }
     $value.SetValue('纸船')
   } else {
     [QAClip]::TypeQuery($script:window, $script:child.Id)
   }
+  $querySent = $true
   $stage = "C01 $QueryDriver unique match"
-  Wait-ClipCondition { Test-ClipResults 1 }
-  Write-Output "C01 filtered $QueryDriver $detail"
+  Wait-ClipQuick 1
+  Write-Output "C01 filtered $QueryDriver invalidated=$invalidated $detail"
   $stage = 'C01 focused Enter and exact readback'
-  if (!$inputBox.Current.HasKeyboardFocus -or $value.Current.Value -cne '纸船') { throw 'Search changed' }
+  if ($null -eq (Get-ClipQuickField 1)) { throw 'Quick window changed before Enter' }
   Send-ClipTestKey '{ENTER}'
+  $enterSent = $true
   Wait-ClipCondition { [Windows.Forms.Clipboard]::GetText() -ceq $first }
   $script:window = $script:main
   $stage = 'C01 stable history and single use'
@@ -229,6 +327,10 @@ try {
   'PASS disposable Windows clipboard, hotkey and UI integration'
 } catch {
   $line = $_.InvocationInfo.ScriptLineNumber
+  if ($stage -like 'C01 *') {
+    $active = !$script:child.HasExited -and [QAClip]::Active($script:window,$script:child.Id)
+    Write-Output "C01 querySent=$querySent enterSent=$enterSent activeNow=$active invalidated=$invalidated $detail"
+  }
   throw "Disposable check failed at $stage (line $line) $detail"
 } finally {
   [void][QAClip]::UnregisterHotKey($nullHandle,7024)

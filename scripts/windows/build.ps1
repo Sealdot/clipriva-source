@@ -33,6 +33,7 @@ try {
   cargo fetch @cargo --target x86_64-pc-windows-msvc
   Assert-ClipExit
   if ($RunChecks) {
+    & "$PSScriptRoot/test_quick.ps1"
     & $Python -B scripts/windows/test_package.py
     Assert-ClipExit
     pnpm.cmd check

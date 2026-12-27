@@ -43,7 +43,8 @@ git status --porcelain
 ```
 
 The script runs frozen pnpm installation, locked Cargo fetch, optional full checks
-(`python -B scripts/windows/test_package.py`, `pnpm check`, locked Cargo check,
+(`pwsh -NoProfile -File scripts/windows/test_quick.ps1`, `python -B scripts/windows/test_package.py`,
+`pnpm check`, locked Cargo check,
 `pnpm lint:rust`, `pnpm test:rust`), target license review,
 `pnpm tauri build --no-bundle --ci -- --locked` and packaging. Use two Cargo jobs.
 It remaps project, Cargo and target paths, sets a fixed source epoch and passes /Brepro
@@ -105,6 +106,10 @@ if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
    and no extra occurrence. There is no fallback between drivers. Compare the stage,
    input, focus, clear action, region, load/error and button counts without logging text.
    A passing Unicode test cannot certify the ValuePattern path or a Chinese IME.
+   Run both drivers on each target image, one clean VM per combination. Keep
+   `hosted.ps1` and `quick-check.ps1` next to the driver. The synthetic
+   `test_quick.ps1` uses no desktop, keyboard or clipboard. It checks the decision
+   to allow input and rejects stale, detached, hidden or unfocused controls.
 
 4. On a disposable Windows 11 session also check the tray open, pause, resume and exit
    actions, key conflict messages, IME composition, brokered owner exclusions, offline

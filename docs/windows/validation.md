@@ -47,6 +47,24 @@ restore actions are distinct checks. The revised test verifies the fixtures, the
 two-to-one action transition, exact readback, usage and occurrence counts. A failed
 or unexecuted driver remains unverified even if another path passes.
 
+On fa435ad, the hosted isolated launches succeeded. The disposable checks stopped
+**before input** on both Server images. In the instrumented comparison the quick
+window already had a focused input and two actions. After a redundant UIA SetFocus,
+foreground ownership changed and the top-level tree lost its descendants, while the
+previously obtained document still reported two actions. This observation alone
+cannot establish that the window hid, the data disappeared or either driver ran.
+
+The app emits the open event, shows the quick window and requests focus. React clears
+the query, refreshes results and focuses the field on the next frame. Only the quick
+window hides on focus loss. The test waits for that normal sequence. Each observation
+checks the process, unique configured quick title, top-level handle, visibility and
+foreground. It resolves the current search field, walks its raw ancestors back to that
+handle, and counts actions in the live WebView document. It reconnects to the root
+after enumeration and checks the same document and input identities before each
+action. Disappearing elements invalidate the full observation during bounded waits.
+Failures at an action stop the test. No control text, runtime IDs or handles are logged.
+Use the stage, dispatch flags and counts to separate pre-input failures from later ones.
+
 ## Dependency and privacy review
 
 The first native build failure was a missing MSVC linker. After providing the x64 C++ tools,
