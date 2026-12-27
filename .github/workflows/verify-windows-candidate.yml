@@ -1,9 +1,10 @@
-name: Verify locked Windows package and test both search drivers
+name: Check shell and source exclusions on dedicated Windows guests
 on:
   push:
     branches: [codex/verify-windows-c18d0cf]
 permissions:
   contents: read
+  actions: read
 env:
   CANDIDATE: c18d0cfe63990cd8f8fc27ffb02d90cb054a85aa
   CARGO_INCREMENTAL: '0'
@@ -11,162 +12,25 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 55
-    outputs:
-      reviewed_package: ${{ steps.qa_archive.outcome }}
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.CANDIDATE }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Check the exact candidate and bootstrap pinned tools
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain) -or (Test-Path .env)) { throw 'Unexpected checkout' }
-          git rev-parse HEAD
-          node scripts/check-release-version.mjs
-          if ($LASTEXITCODE) { throw 'Version mismatch' }
-          rustup toolchain install 1.97.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
-          if ($LASTEXITCODE) { throw 'Rust toolchain failed' }
-          rustc -vV
-          if (!(Test-Path (Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'))) {
-            rustup component add rust-docs
-            if ($LASTEXITCODE) { throw 'Rust attribution missing' }
-          }
-          python -c "import sys,zlib; assert sys.version_info >= (3,11); print(sys.version, zlib.ZLIB_RUNTIME_VERSION)"
-          if ($LASTEXITCODE) { throw 'Python version' }
-          $tools = Join-Path $env:RUNNER_TEMP 'pin'
-          New-Item -ItemType Directory $tools | Out-Null
-          Copy-Item tools/ci-pnpm/package*.json $tools
-          npm.cmd ci --prefix $tools --ignore-scripts --registry=https://registry.npmjs.org
-          if ($LASTEXITCODE) { throw 'pnpm bootstrap' }
-          "$tools\node_modules\.bin" >> $env:GITHUB_PATH
-      - name: Verify immutable WebView2 notice inputs before compiling
-        shell: python
-        run: |
-          import hashlib, os, subprocess, sys, tempfile, time
-          from pathlib import Path
-          sys.dont_write_bytecode = True
-          sys.path.insert(0, 'scripts/windows')
-          import package
-          rev = 'edc2caf886175ccaebe86078c9cfe1ae2a187328'
-          digest = '0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73'
-          sdk = '56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db'
-          if package.BINDINGS != f'https://raw.githubusercontent.com/wravery/webview2-rs/{rev}/LICENSE':
-              raise SystemExit('Unexpected bindings notice URL')
-          cache = Path(os.environ['RUNNER_TEMP']) / 'candidate' / 'build-cache'
-          cache.mkdir(parents=True, exist_ok=False)
-          # Read exactly the same committed LICENSE blob through Git, without a checkout.
-          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as folder:
-              def git(*args):
-                  return subprocess.check_output(['git','-C',folder,*args], timeout=120)
-              git('init', '--quiet')
-              for n in range(3):
-                  try:
-                      git('-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--depth=1',
-                          'https://github.com/wravery/webview2-rs.git', rev)
-                      break
-                  except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
-                      if n == 2:
-                          raise
-                      time.sleep(3 * (n + 1))
-              if git('rev-parse','FETCH_HEAD').decode().strip() != rev:
-                  raise SystemExit('Unexpected bindings commit')
-              data = git('cat-file','blob',rev + ':LICENSE')
-          if hashlib.sha256(data).hexdigest() != digest:
-              raise SystemExit('Unexpected upstream notice digest')
-          (cache / digest).write_bytes(data)
-          package.fetch(cache, package.BINDINGS, digest)
-          package.fetch(cache, package.SDK, sdk)
-          print('Pinned notice and WebView2 SDK hashes verified')
-      - name: Build and test on Windows x64
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:PYTHONUTF8 = '1'
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'ct'
-          $dest = Join-Path $env:RUNNER_TEMP 'candidate'
-          ./scripts/windows/build.ps1 -Output $dest -RunChecks
-          if ($LASTEXITCODE) { throw 'Build or verification failed' }
-          if (git status --porcelain --untracked-files=all) { throw 'Dirty checkout' }
-          Copy-Item "$dest\build-cache\dependency-licenses.json" $dest
-          $zip = Get-Item "$dest\*.zip"
-          $expected = (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]
-          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expected) { throw 'ZIP mismatch' }
-          $clean = Join-Path $env:RUNNER_TEMP '解压 复验'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
-          $manifest = Get-Content -LiteralPath ($zip.FullName -replace '\.zip$','.files.sha256')
-          if ((Get-ChildItem $clean -File -Recurse).Count -ne $manifest.Count) { throw 'File count mismatch' }
-          foreach ($line in $manifest) {
-            $hash, $size, $file = $line -split '  ', 3
-            if ($file -notmatch '^[A-Za-z0-9_.-]+$') { throw 'Unexpected file' }
-            $p = Join-Path $clean $file
-            if ((Get-Item $p).Length -ne [long]$size -or (Get-FileHash $p).Hash -ne $hash) { throw 'Manifest mismatch' }
-          }
-          $exe = Join-Path $clean 'ClipRiva.exe'
-          (Get-FileHash $exe).Hash
-          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
-      - name: Retain only the reviewed package inputs for independent QA
-        id: qa_archive
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: win-x64-review
-          retention-days: 3
-          compression-level: 0
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/candidate/*.zip
-            ${{ runner.temp }}/candidate/*.sha256
-            ${{ runner.temp }}/candidate/dependency-licenses.json
-      - name: Run the opt-in 10000 item release benchmark on the same Windows build machine
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain --untracked-files=all)) { throw 'Unexpected source' }
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'ct'
-          $env:CARGO_BUILD_JOBS = '2'
-          $env:TAURI_ENV_PLATFORM = 'windows'
-          $env:SOURCE_DATE_EPOCH = '1735689600'
-          $env:CARGO_NET_OFFLINE = 'true'
-          if (!$env:CARGO_HOME) { $env:CARGO_HOME = Join-Path $HOME '.cargo' }
-          $repo = (Resolve-Path .).Path
-          $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$repo=/src",
-            "--remap-path-prefix=$env:CARGO_HOME=/cargo","--remap-path-prefix=$env:CARGO_TARGET_DIR=/target",
-            "-C","link-arg=/Brepro") -join [char]31
-          $failed = 0
-          foreach ($sample in 1..3) {
-            $evidence = Join-Path $env:RUNNER_TEMP "sample-$sample.txt"
-            cargo test --locked --release --offline --lib --manifest-path src-tauri/Cargo.toml quick_paste_searches_10k_items_within_target -- --ignored --nocapture --test-threads=1 *> $evidence
-            $code = $LASTEXITCODE
-            $report = Get-Content $evidence -Raw
-            $timing = [regex]::Matches($report,'10k Quick Paste search completed in ([0-9.]+[a-zµμ]+)')
-            if ($timing.Count -ne 1) {
-              if ($report -match 'error\[E[0-9]+\]') { Write-Host 'Benchmark compilation error' }
-              throw 'Expected one timed release benchmark'
-            }
-            Write-Host "Benchmark sample=$sample elapsed=$($timing[0].Groups[1].Value) exit=$code"
-            if ($code -ne 0 -or $report -notmatch 'test result: ok\. 1 passed; 0 failed') { $failed++ }
-          }
-          if (git status --porcelain --untracked-files=all) { throw 'Dirty after benchmark' }
-          if ($failed) { throw "Release search benchmark failures=$failed" }
-  isolated:
-    needs: windows
-    if: ${{ !cancelled() && needs.windows.outputs.reviewed_package == 'success' }}
+  shell-test:
     strategy:
       fail-fast: false
       matrix:
-        image: [windows-2022, windows-2025]
-        driver: [Unicode, ValuePattern]
+        include:
+          - image: windows-11-arm
+            arch: ARM64
+            mode: blocked
+          - image: windows-11-arm
+            arch: ARM64
+            mode: normal
+          - image: windows-2025
+            arch: X64
+            mode: normal
+          - image: windows-2022
+            arch: X64
+            mode: normal
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -175,6 +39,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: win-x64-review
+          run-id: 52074466154
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/review
       - name: Check the disposable guest and install the signed WebView2 runtime if absent
         shell: pwsh
@@ -187,7 +53,7 @@ jobs:
           # https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
           function Get-ClipRuntimeVersion {
             $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-            foreach ($base in 'HKLM:\SOFTWARE\WOW6432Node','HKCU:\Software') {
+            foreach ($base in 'HKLM:\SOFTWARE\WOW6432Node','HKLM:\SOFTWARE','HKCU:\Software') {
               $pv = (Get-ItemProperty -LiteralPath (Join-Path $base $client) -Name pv -ErrorAction SilentlyContinue).pv
               if ($pv -and [version]$pv -gt [version]'0.0.0.0') { return $pv }
             }
@@ -207,109 +73,775 @@ jobs:
           }
           if (!$version) { throw 'WebView2 required' }
           "Verified WebView2 runtime version: $version"
-      - name: Verify two cold launches from a clean extraction
+      - name: Stage the isolated shell checks in the temporary guest directory
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
-          $zip = Get-Item "$env:RUNNER_TEMP\review\*.zip"
-          if ((Get-FileHash $zip.FullName).Hash -ne (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]) { throw 'ZIP mismatch' }
-          $clean = Join-Path $env:RUNNER_TEMP '独立 验收'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
+          $scriptBody = @'
+          # Supplemental acceptance only on new, interactive GitHub-hosted VMs.
+          # Test the exact x64 executable on a native Server or an ARM64 Windows 11 guest.
+          # No key injection. Only synthetic fixtures on an unshared VM are permitted.
+          #requires -Version 7.2
+          param([switch]$DisposableGuest, [ValidateSet('ARM64','X64')][string]$GuestArch,
+                [ValidateSet('blocked','normal')][string]$Mode,
+                [ValidatePattern('^[a-f0-9]{64}$')][string]$ZipDigest,
+                [ValidatePattern('^[a-f0-9]{64}$')][string]$ExeDigest)
+          $ErrorActionPreference = 'Stop'
+          if (!$DisposableGuest -or !$IsWindows -or !$ZipDigest -or !$ExeDigest -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
+              $env:CANDIDATE -cne 'c18d0cfe63990cd8f8fc27ffb02d90cb054a85aa' -or
+              $env:GITHUB_REF -cne 'refs/heads/codex/verify-windows-c18d0cf' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne $GuestArch -or
+              [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $GuestArch -or
+              ![Environment]::Is64BitProcess -or ![Environment]::UserInteractive -or
+              [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+              [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA' -or
+              $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or ![IO.Directory]::Exists($env:RUNNER_TEMP) -or
+              $env:CLIPRIVA_ISOLATED_SMOKE -or $env:WEBVIEW2_USER_DATA_FOLDER -or
+              $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -or $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER) {
+            throw 'Fresh, dedicated interactive guest required'
+          }
+          $os = Get-CimInstance -ClassName Win32_OperatingSystem
+          if (($GuestArch -eq 'ARM64' -and ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000)) -or
+              ($GuestArch -eq 'X64' -and $os.ProductType -ne 3)) { throw 'Unexpected guest OS' }
+          $local = [Environment]::GetFolderPath('LocalApplicationData')
+          if (!$local -or (Test-Path (Join-Path $local 'com.clipriva.desktop.windows-preview')) -or
+              (Get-Process -Name ClipRiva -ErrorAction SilentlyContinue)) { throw 'Guest not fresh' }
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms,WindowsBase
+          if ([Windows.Forms.SystemInformation]::TerminalServerSession) { throw 'No redirected session allowed' }
+          $langs = @([Windows.Forms.InputLanguage]::InstalledInputLanguages | Where-Object { $_.Culture.Name -in 'zh-CN','zh-Hans' })
+          Write-Host "Guest arch=$GuestArch build=$($os.BuildNumber) product=$($os.ProductType) installedChineseInputs=$($langs.Count)"
+          $zips = @(Get-Item "$env:RUNNER_TEMP/review/*.zip")
+          if ($zips.Count -ne 1 -or (Get-FileHash $zips[0].FullName).Hash -ne $ZipDigest) { throw 'Unexpected ZIP' }
+          $clean = Join-Path $env:RUNNER_TEMP '全新 解压'
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $clean
           $exe = Join-Path $clean 'ClipRiva.exe'
-          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
-          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
-          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
-          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
-          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
-      - name: Exercise synthetic input on a disposable VM
+          if ((Get-FileHash $exe).Hash -ne $ExeDigest) { throw 'Unexpected EXE' }
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class GuestCheck {
+            // Claim just the product's default chord on a dedicated test runner. No keys are sent.
+            [DllImport("user32.dll",ExactSpelling=true)] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
+            [DllImport("user32.dll",ExactSpelling=true)] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+            public static bool ReserveDefault() => RegisterHotKey(IntPtr.Zero,0x3731,0x0002 | 0x0004,0x20);
+            public static bool ReleaseDefault() => UnregisterHotKey(IntPtr.Zero,0x3731);
+            delegate bool Visit(IntPtr w, IntPtr data);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Visit callback, IntPtr data);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w,System.Text.StringBuilder title,int length);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,System.Text.StringBuilder name,int length);
+            [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
+            [StructLayout(LayoutKind.Sequential)] struct Entry {
+              public uint Size;
+              public IntPtr Window;
+              public uint Id;
+              public Guid Guid;
+            }
+            [StructLayout(LayoutKind.Sequential)] struct Box { public int Left, Top, Right, Bottom; }
+            [DllImport("shell32.dll",ExactSpelling=true)] static extern int Shell_NotifyIconGetRect(ref Entry entry,out Box box);
+            static IntPtr UniqueWindow(uint pid,bool tray) {
+              int count=0;
+              IntPtr result=IntPtr.Zero;
+              if (!EnumWindows((w,unused)=>{
+                if (!Owns(w,pid)) return true;
+                var label=new System.Text.StringBuilder(128);
+                if (tray) {
+                  GetClassName(w,label,label.Capacity);
+                  if (label.ToString()!="tray_icon_app") return true;
+                } else {
+                  GetWindowText(w,label,label.Capacity);
+                  if (label.ToString()!="ClipRiva" || !IsWindowVisible(w) || IsIconic(w)) return true;
+                }
+                count++; result=w; return true;
+              },IntPtr.Zero)) return IntPtr.Zero;
+              return count==1 ? result : IntPtr.Zero;
+            }
+            public static IntPtr History(uint pid) => UniqueWindow(pid,false);
+            // Read only rectangles registered by this test application's tray-icon 0.27 host.
+            // https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shell_notifyicongetrect
+            public static int[] TrayCenter(uint pid) {
+              IntPtr w=UniqueWindow(pid,true);
+              if (w==IntPtr.Zero) return null;
+              int[] result=null;
+              for (uint id=1;id<=4;id++) {
+                var item=new Entry { Size=(uint)Marshal.SizeOf<Entry>(), Window=w, Id=id, Guid=Guid.Empty };
+                if (Shell_NotifyIconGetRect(ref item,out Box b)!=0) continue;
+                int width=b.Right-b.Left, height=b.Bottom-b.Top;
+                if (result!=null || width<4 || height<4 || width>160 || height>160) return null;
+                result=new int[] {b.Left+width/2,b.Top+height/2};
+              }
+              return Owns(w,pid) ? result : null;
+            }
+            [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+            [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+            public static bool HasPrivacyMarker() {
+              var id=RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+              return id>0 && IsClipboardFormatAvailable(id) && IsClipboardFormatAvailable(13);
+            }
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            public static IntPtr ForegroundQuick(uint pid) {
+              var w=GetForegroundWindow();
+              if (!Owns(w,pid) || !IsWindowVisible(w) || IsIconic(w)) return IntPtr.Zero;
+              var title=new System.Text.StringBuilder(128);
+              GetWindowText(w,title,title.Capacity);
+              return title.ToString()=="ClipRiva 快速搜索" && GetForegroundWindow()==w ? w : IntPtr.Zero;
+            }
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out uint pid);
+            public static bool Owns(IntPtr w,uint pid) => w!=IntPtr.Zero && GetWindowThreadProcessId(w,out uint owner)>0 && owner==pid;
+          }
+          "@
+          $desc = [Windows.Automation.TreeScope]::Descendants
+          $top = [Windows.Automation.TreeScope]::Children
+          $any = [Windows.Automation.Condition]::TrueCondition
+          $root = [Windows.Automation.AutomationElement]::RootElement
+          function Wait-GuestCheck([scriptblock]$Check) {
+            for ($n=0;$n -lt 70;$n++) {
+              if ($script:app.HasExited) { throw 'Unexpected child exit' }
+              try { if (& $Check) { return } } catch [Windows.Automation.ElementNotAvailableException] {}
+              Start-Sleep -Milliseconds 200
+            }
+            throw 'Expected guest state unavailable'
+          }
+          function Find-GuestAction($Parent,[string]$Label,[string]$Control) {
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label)
+            $matchesFound = @($Parent.FindAll($desc,$byName) | Where-Object {
+              $_.Current.ControlType.ProgrammaticName -eq "ControlType.$Control" -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen
+            })
+            if ($matchesFound.Count -eq 1) { return $matchesFound[0] }
+          }
+          function Find-GuestMain([string]$Label,[string]$Control='Button') {
+            if (![GuestCheck]::Owns($script:hwnd,$script:app.Id) -or [GuestCheck]::History($script:app.Id) -ne $script:hwnd) { return }
+            Find-GuestAction ([Windows.Automation.AutomationElement]::FromHandle($script:hwnd)) $Label $Control
+          }
+          function Invoke-GuestMain([string]$Label) {
+            Wait-GuestCheck { $null -ne (Find-GuestMain $Label) }
+            (Find-GuestMain $Label).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 550
+          }
+          function Find-GuestMenu([string]$Label) {
+            foreach ($popup in $root.FindAll($top,$any)) {
+              if ($popup.Current.ProcessId -ne $script:app.Id -or $popup.Current.IsOffscreen) { continue }
+              $action = Find-GuestAction $popup $Label 'MenuItem'
+              if ($action -and $action.Current.ProcessId -eq $script:app.Id) { return $action }
+            }
+          }
+          function Find-GuestTray([switch]$Overflow) {
+            $shells = @(Get-Process explorer -ErrorAction Stop | ForEach-Object { $_.Id })
+            if (!$Overflow) {
+              $xy = [GuestCheck]::TrayCenter($script:app.Id)
+              $script:rectSeen = $null -ne $xy
+              if ($xy) {
+                # Use the rectangle only to look up a live Explorer accessibility element.
+                # Do not click coordinates or invoke a taskbar application button.
+                $pt = [Windows.Point]::new($xy[0],$xy[1])
+                $node = [Windows.Automation.AutomationElement]::FromPoint($pt)
+                for ($k=0; $node -and $k -lt 5; $k++) {
+                  $info = $node.Current
+                  if ($info.ProcessId -notin $shells) { break }
+                  if ($info.Name -like '*ClipRiva*' -and $info.Name -like '*本地剪贴板*' -and
+                      $info.IsEnabled -and !$info.IsOffscreen -and $info.BoundingRectangle.Contains($pt) -and
+                      $info.ControlType -eq [Windows.Automation.ControlType]::Button) {
+                    $now = [GuestCheck]::TrayCenter($script:app.Id)
+                    if ($now -and $now[0] -eq $xy[0] -and $now[1] -eq $xy[1]) { return $node }
+                  }
+                  $node = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)
+                }
+              }
+            }
+            foreach ($area in $root.FindAll($top,$any)) {
+              if ($area.Current.ProcessId -notin $shells -or $area.Current.IsOffscreen -or
+                  $area.Current.ClassName -notin 'Shell_TrayWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland') { continue }
+              $names = if ($Overflow) { 'Show hidden icons','Hidden icons menu','Show hidden icons button' } else { 'ClipRiva · 本地剪贴板' }
+              foreach ($label in $names) {
+                $icon = Find-GuestAction $area $label 'Button'
+                if ($icon -and $icon.Current.ProcessId -in $shells) { return $icon }
+              }
+            }
+          }
+          function Invoke-GuestTray([string]$Label) {
+            $script:trayStage = 'overflow'
+            if (!(Find-GuestTray)) {
+              $overflow = Find-GuestTray -Overflow
+              Write-Host "Guest tray overflow found=$($null -ne $overflow)"
+              if ($overflow) {
+                $overflow.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Start-Sleep -Milliseconds 650
+              }
+            }
+            $script:trayStage = 'locate icon'
+            Wait-GuestCheck { $null -ne (Find-GuestTray) }
+            $script:trayStage = 'invoke icon'
+            (Find-GuestTray).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $script:trayStage = 'locate popup'
+            Wait-GuestCheck { $null -ne (Find-GuestMenu $Label) }
+            $script:trayStage = 'invoke item'
+            (Find-GuestMenu $Label).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 550
+          }
+          function Set-GuestExclusion([string]$Text) {
+            Invoke-GuestMain '偏好设置'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '排除来源' 'Edit') }
+            $field = Find-GuestMain '排除来源' 'Edit'
+            $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+            Invoke-GuestMain '保存排除列表'
+            Invoke-GuestMain '剪贴历史'
+            Invoke-GuestMain '偏好设置'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '排除来源' 'Edit') }
+            $saved = (Find-GuestMain '排除来源' 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if ($saved -ne $Text) { throw 'Exclusion not confirmed' }
+            Invoke-GuestMain '剪贴历史'
+          }
+          function Get-GuestActionCount {
+            if (![GuestCheck]::Owns($script:hwnd,$script:app.Id)) { throw 'Main window owner changed' }
+            $main = [Windows.Automation.AutomationElement]::FromHandle($script:hwnd)
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
+            $main.FindAll($desc,$byName).Count
+          }
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'shell-guest.ps1'
+          if (Test-Path -LiteralPath $driver) { throw 'Unexpected existing file' }
+          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Observe only synthetic outcomes in an unshared interactive guest
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
-          $exe = Join-Path $env:RUNNER_TEMP '独立 验收\ClipRiva.exe'
-          pwsh -NoProfile -STA -File scripts/windows/disposable.ps1 -Exe $exe -DisposableGitHubRunner -QueryDriver '${{ matrix.driver }}'
-          if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
+          $scriptBody = @'
+          function Test-GuestBroker([ValidateSet('denied','allowed')][string]$Policy) {
+            # The parent runs in pwsh. A second, known Windows PowerShell process holds a
+            # fixed synthetic item. The test checks the actual owner, never the data.
+            $brokerExe = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            if (!(Test-Path -LiteralPath $brokerExe -PathType Leaf)) { throw 'No test broker' }
+            $path = Join-Path $env:RUNNER_TEMP "guest-broker-$Policy.ps1"
+            if (Test-Path -LiteralPath $path) { throw 'Fixture already exists' }
+            $body = @"
+          param([ValidateSet('denied','allowed')][string]`$Case)
+          `$ErrorActionPreference = 'Stop'
+          if (`$env:GITHUB_ACTIONS -cne 'true' -or `$env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              `$env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or `$env:GITHUB_RUN_ID -cne '$env:GITHUB_RUN_ID' -or
+              `$env:GITHUB_REF -cne 'refs/heads/codex/verify-windows-c18d0cf' -or
+              ![Environment]::UserInteractive -or [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Guest only' }
+          Add-Type -AssemblyName System.Windows.Forms
+          if ([Windows.Forms.SystemInformation]::TerminalServerSession) { throw 'Refuse remoting' }
+          [Windows.Forms.Clipboard]::SetText("QA synthetic broker `$Case")
+          Start-Sleep -Seconds 5
+          "@
+            [IO.File]::WriteAllText($path,$body)
+            $broker = Start-Process -FilePath $brokerExe -WindowStyle Hidden -PassThru -ArgumentList @(
+              '-NoLogo','-NoProfile','-NonInteractive','-STA','-File',('"'+$path+'"'),$Policy
+            )
+            try {
+              Wait-GuestCheck { !$broker.HasExited -and [GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$broker.Id) }
+              if ($broker.ProcessName -ine 'powershell') { throw 'Unexpected fixture name' }
+              Start-Sleep -Milliseconds 1800
+              if ($broker.HasExited -or ![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$broker.Id)) { throw 'Broker unavailable' }
+              $expected = if ($Policy -eq 'denied') { 1 } else { 2 }
+              if ((Get-GuestActionCount) -ne $expected -or !(Find-GuestMain '暂停采集')) { throw 'Unexpected broker count' }
+              if (!$broker.WaitForExit(8000) -or $broker.ExitCode -ne 0) { throw 'Broker failed' }
+              Write-Host "PASS guest broker owner policy=$Policy total=$expected"
+            } finally {
+              if (!$broker.HasExited) { $broker.Kill() }
+              $broker.Dispose()
+            }
+          }
+          $stage = 'startup'
+          $failed = 0
+          $rules = @()
+          $reserved = $false
+          $conflictObserved = $false
+          try {
+            # Per-program rules only. The guest retains its management connection.
+            if ($Mode -eq 'blocked') { try {
+              $web = @(Get-ChildItem -Path "${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe",
+                                           "$env:ProgramFiles/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe" -File -ErrorAction SilentlyContinue |
+                       Select-Object -ExpandProperty FullName -Unique)
+              $profiles = @(Get-NetFirewallProfile)
+              if (!$web.Count -or !$profiles.Count -or ($profiles | Where-Object { $_.Enabled -ne 'True' })) { throw 'Network policy not verified' }
+              foreach ($program in (@($exe)+$web)) {
+                $id = 'ClipRiva-guest-'+[guid]::NewGuid().ToString('N')
+                New-NetFirewallRule -DisplayName $id -Name $id -Program $program -Profile Any -Direction Outbound -Action Block -Enabled True | Out-Null
+                $rules += $id
+                $rule = Get-NetFirewallRule -Name $id -PolicyStore ActiveStore
+                if (!$rule -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'Policy inactive' }
+              }
+              Write-Host "Guest outbound blocks verified=$($rules.Count)"
+            } catch { Write-Host 'Guest outbound test unavailable'; $failed++ } }
+            Write-Host "Guest launch policy=$Mode"
+            if ($GuestArch -eq 'ARM64' -and $Mode -eq 'normal') {
+              $stage = 'reserve default shortcut in dedicated guest'
+              $reserved = [GuestCheck]::ReserveDefault()
+              if (!$reserved) { Write-Host 'Guest shortcut reservation unavailable'; $failed++ }
+            }
+            $app = Start-Process -FilePath $exe -PassThru
+            $stage = 'visible main'
+            Wait-GuestCheck { [GuestCheck]::History($app.Id) -ne [IntPtr]::Zero }
+            $hwnd = [GuestCheck]::History($app.Id)
+            $stage = 'consent UI'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '启用采集') }
+            Write-Host 'PASS guest startup and first-run consent'
+            if ($reserved) {
+              $stage = 'conflict warning'
+              try {
+                Wait-GuestCheck { $null -ne (Find-GuestMain '快捷键不可用，点此更改') }
+                $conflictObserved = $true
+                Write-Host 'PASS guest shortcut conflict warning visible with default chord held'
+              } catch { Write-Host 'Guest shortcut warning incomplete'; $failed++ }
+              if (![GuestCheck]::ReleaseDefault()) { throw 'Guest shortcut cleanup failed' }
+              $reserved = $false
+            }
+            $stage = 'repeat'
+            $privateLog = Join-Path $env:RUNNER_TEMP 'repeat-diagnostic.tmp'
+            $second = Start-Process -FilePath $exe -PassThru -RedirectStandardError $privateLog
+            if (!$second.WaitForExit(14000) -or $app.HasExited -or !(Find-GuestMain '启用采集')) { throw 'Repeat launch not contained' }
+            Write-Host "Guest second exit=$($second.ExitCode) initial still responsive=True"
+            $repeat = [IO.File]::ReadAllText($privateLog)
+            $setup = $repeat.Contains('Failed to setup app')
+            $lockBusy = $repeat -match 'os error 32|code: 32|sharing violation'
+            $panic = $repeat -match 'panic'
+            Write-Host "Guest repeat flags setup=$setup sharingViolation=$lockBusy panic=$panic"
+            Remove-Item -LiteralPath $privateLog
+            if ($second.ExitCode -ne 0 -or $panic -or $setup -or $lockBusy) { $failed++ }
+            $stage = 'consent'
+            Invoke-GuestMain '启用采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+            try {
+              $stage = 'set exclusion'
+              $self = [Diagnostics.Process]::GetCurrentProcess().ProcessName
+              if ($self -ne 'pwsh') { throw 'Unexpected fixture application' }
+              Set-GuestExclusion 'pwsh'
+              $stage = 'deny owner'
+              [Windows.Forms.Clipboard]::SetText('QA excluded plain fixture 17')
+              if (![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID)) { throw 'Unconfirmed owner' }
+              Start-Sleep -Milliseconds 1800
+              if ((Get-GuestActionCount) -ne 0 -or !(Find-GuestMain '暂停采集')) { throw 'Unexpected capture' }
+              $stage = 'change exclusion'
+              Set-GuestExclusion 'otherfixture'
+              $stage = 'allow owner'
+              [Windows.Forms.Clipboard]::SetText('QA permitted plain fixture 92')
+              if (![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID)) { throw 'Unconfirmed owner' }
+              Wait-GuestCheck { (Get-GuestActionCount) -eq 1 }
+              Write-Host 'PASS guest confirmed owner excluded=0 allowed=1'
+              if ($Mode -eq 'normal') {
+                $stage = 'privacy marker'
+                $item = [Windows.Forms.DataObject]::new()
+                $item.SetText('QA synthetic private item')
+                $item.SetData('ExcludeClipboardContentFromMonitorProcessing',$false,[IO.MemoryStream]::new([byte[]]@(1,0,0,0)))
+                [Windows.Forms.Clipboard]::SetDataObject($item,$true)
+                if (![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID) -or ![GuestCheck]::HasPrivacyMarker()) { throw 'No marker' }
+                Start-Sleep -Milliseconds 1800
+                if ((Get-GuestActionCount) -ne 1 -or !(Find-GuestMain '暂停采集')) { throw 'Privacy marker skipped' }
+                Write-Host 'PASS guest privacy-marked text excluded total=1'
+                $stage = 'broker denied'
+                Set-GuestExclusion 'powershell'
+                Test-GuestBroker 'denied'
+                $stage = 'broker allowed and parent denied'
+                Set-GuestExclusion 'pwsh'
+                Test-GuestBroker 'allowed'
+              }
+            } catch { Write-Host "Guest incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber)"; $failed++ }
+            $stage = 'tray pause'
+            Invoke-GuestTray '暂停采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '恢复采集') }
+            $stage = 'tray resume'
+            Invoke-GuestTray '恢复采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+            Write-Host 'PASS guest tray pause and resume'
+            $stage = 'tray reopen'
+            $main = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+            Wait-GuestCheck { ![GuestCheck]::IsWindowVisible($hwnd) }
+            Invoke-GuestTray '打开历史'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+            Write-Host 'PASS guest tray reopen'
+            $stage = 'tray quit'
+            Invoke-GuestTray '退出 ClipRiva'
+            if (!$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'Expected graceful exit' }
+            Write-Host 'PASS guest tray exit'
+          } catch {
+            $frames = [regex]::Matches($_.ScriptStackTrace,'(?i)line (\d+)') | ForEach-Object { $_.Groups[1].Value }
+            $exit = if ($app -and $app.HasExited) { $app.ExitCode } else { -1 }
+            Write-Host "Guest incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber) exit=$exit"
+            Write-Host "Guest failure lines=$($frames -join ',') trayStage=$script:trayStage registeredIconRect=$script:rectSeen"
+            try {
+              $shellIds = @(Get-Process explorer | ForEach-Object { $_.Id })
+              foreach ($area in $root.FindAll($top,$any)) {
+                if ($area.Current.IsOffscreen) { continue }
+                if ($area.Current.ProcessId -eq $app.Id) {
+                  $nodes = $area.FindAll($desc,$any)
+                  $title = $area.Current.Name -ceq 'ClipRiva'
+                  $consent = @($nodes | Where-Object { $_.Current.Name -ceq '启用采集' }).Count
+                  $settings = @($nodes | Where-Object { $_.Current.Name -ceq '偏好设置' }).Count
+                  $menu = @($nodes | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem }).Count
+                  Write-Host "Guest app window main=$title nodes=$($nodes.Count) consent=$consent settings=$settings menu=$menu"
+                }
+                if ($area.Current.ProcessId -in $shellIds -and $area.Current.ClassName -in 'Shell_TrayWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland') {
+                  $nodes = $area.FindAll($desc,$any)
+                  $icons = @($nodes | Where-Object { $_.Current.Name -like '*ClipRiva*' })
+                  $exact = @($icons | Where-Object { $_.Current.Name -ceq 'ClipRiva · 本地剪贴板' }).Count
+                  $tips = @($icons | Where-Object { $_.Current.Name -like '*本地剪贴板*' }).Count
+                  $live = @($icons | Where-Object { !$_.Current.IsOffscreen -and $_.Current.IsEnabled }).Count
+                  $shell = $area.Current.ClassName
+                  Write-Host "Guest tray class=$shell nodes=$($nodes.Count) matching=$($icons.Count) exact=$exact tips=$tips live=$live"
+                }
+              }
+            } catch { Write-Host 'Guest observation unavailable' }
+            $failed++
+          } finally {
+            if ($reserved) { [void][GuestCheck]::ReleaseDefault() }
+            foreach ($p in @($second,$app)) { if ($p -and !$p.HasExited) { $p.Kill() } }
+            foreach ($id in $rules) { Remove-NetFirewallRule -Name $id }
+          }
+          if ($failed) { throw 'Supplemental checks incomplete' }
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'shell-guest.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '616c610675499085d2b4e6dd93099509a34916bc33087d182300c2764a8a9f39') { throw 'Unexpected review script' }
+          pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode '${{ matrix.mode }}' -ZipDigest '350caea44e6725ec7601adf0728be49392a72219235f14c35d34b260cd4f9196' -ExeDigest '80fe48e92ed5b9c900639d42142a8b5376f862fcad3139e842dd802df5b546de'
+          if ($LASTEXITCODE) { throw 'Independent shell verification incomplete' }
+          if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
+  popup-privacy:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: windows-11-arm
+            arch: ARM64
+            mode: normal
+          - image: windows-2025
+            arch: X64
+            mode: normal
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ env.CANDIDATE }}
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Check pinned revisions and install dependencies
+          name: win-x64-review
+          run-id: 52074466154
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/review
+      - name: Check the disposable guest and install the signed WebView2 runtime if absent
+        shell: pwsh
         run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test -z "$(git status --porcelain --untracked-files=all)"
-          test ! -e .env
-          git rev-parse HEAD
-          tools="$RUNNER_TEMP/clipriva-ci-pnpm"
-          mkdir -p "$tools"
-          cp tools/ci-pnpm/package*.json "$tools/"
-          npm ci --prefix "$tools" --ignore-scripts --registry=https://registry.npmjs.org
-          export PATH="$tools/node_modules/.bin:$PATH"
-          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
-          test "$(pnpm --version)" = "11.28.6"
-          rustc -vV
-          pnpm install --frozen-lockfile
-      - name: Shared dependency and application regression checks
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain --untracked-files=all)) { throw 'Unexpected source' }
+          $shell = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
+          "Interactive: $([Environment]::UserInteractive); Explorer: $shell"
+          # https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
+          function Get-ClipRuntimeVersion {
+            $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($base in 'HKLM:\SOFTWARE\WOW6432Node','HKLM:\SOFTWARE','HKCU:\Software') {
+              $pv = (Get-ItemProperty -LiteralPath (Join-Path $base $client) -Name pv -ErrorAction SilentlyContinue).pv
+              if ($pv -and [version]$pv -gt [version]'0.0.0.0') { return $pv }
+            }
+          }
+          $version = Get-ClipRuntimeVersion
+          if (!$version) {
+            'WebView2 runtime missing in clean image'
+            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            $url = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/63f5c9e2-3ccf-47c3-88cc-36a62477a1c5/MicrosoftEdgeWebview2Setup.exe'
+            curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 -o $installer $url
+            if ($LASTEXITCODE -or (Get-FileHash $installer).Hash -ne '63e5bf691a7ef836950a28ab98dca63a0572bdadabe15a69588e61cf7f1812a1') { throw 'WebView2 bootstrapper verification failed' }
+            $signature = Get-AuthenticodeSignature -FilePath $installer
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') { throw 'Signature verification failed' }
+            $install = Start-Process -FilePath $installer -ArgumentList '/silent','/install' -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "Runtime setup failed ($($install.ExitCode))" }
+            $version = Get-ClipRuntimeVersion
+          }
+          if (!$version) { throw 'WebView2 required' }
+          "Verified WebView2 runtime version: $version"
+      - name: Check the popup on an unshared desktop without sending keystrokes
+        shell: pwsh
         run: |
-          set -euo pipefail
-          pnpm release:verify
-          cargo build --locked --manifest-path src-tauri/Cargo.toml
-          sh scripts/verify-macos-native-build.sh
-          test -z "$(git status --porcelain --untracked-files=all)"
-      - name: Locked dependency and license review
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          evidence="$RUNNER_TEMP/clipriva-source-evidence"
-          mkdir -p "$evidence"
-          target="$(rustc -vV | sed -n 's/^host: //p')"
-          test -n "$target"
-          pnpm licenses list --json > "$RUNNER_TEMP/node-licenses.json"
-          for platform in "$target" all-platforms; do
-            flags=(--format-version 1)
-            out="$evidence"
-            if [[ "$platform" == all-platforms ]]; then
-              out="$evidence/all-platforms"
-            else
-              flags+=(--filter-platform "$target")
-            fi
-            cargo metadata --manifest-path src-tauri/Cargo.toml --locked --all-features "${flags[@]}" > "$RUNNER_TEMP/cargo-meta.json"
-            python3 scripts/review-dependency-licenses.py --node-metadata "$RUNNER_TEMP/node-licenses.json" --cargo-metadata "$RUNNER_TEMP/cargo-meta.json" --target "$platform" --commit "$CANDIDATE" --output "$out"
-          done
-      - name: Production Node audit
-        if: ${{ !cancelled() }}
-        run: pnpm audit --prod --registry=https://registry.npmjs.org --json > "$RUNNER_TEMP/node-prod.json"
-      - name: Apply the repository Rust advisory policy
-        if: ${{ !cancelled() }}
-        run: bash scripts/audit-rust.sh
-      - name: Retain portable metadata only
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: mac-and-all-targets
-          retention-days: 3
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/clipriva-source-evidence/dependency-licenses.json
-            ${{ runner.temp }}/clipriva-source-evidence/all-platforms/dependency-licenses.json
-            ${{ runner.temp }}/clipriva-source-evidence/rust-audit-provenance.txt
-      - name: Check the shared 10000 item search and retention benchmark on macOS
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test -z "$(git status --porcelain --untracked-files=all)"
-          cargo test --locked --release --lib --manifest-path src-tauri/Cargo.toml quick_paste_searches_10k_items_within_target -- --ignored --nocapture --test-threads=1 2>&1 | tee "$RUNNER_TEMP/search-acceptance.log"
-          grep -F '10k Quick Paste search completed in ' "$RUNNER_TEMP/search-acceptance.log"
-          grep -F 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/search-acceptance.log"
-          test -z "$(git status --porcelain --untracked-files=all)"
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
+          # Supplemental acceptance only on new, interactive GitHub-hosted VMs.
+          # Test the exact x64 executable on a native Server or an ARM64 Windows 11 guest.
+          # No key injection. Only synthetic fixtures on an unshared VM are permitted.
+          #requires -Version 7.2
+          param([switch]$DisposableGuest, [ValidateSet('ARM64','X64')][string]$GuestArch,
+                [ValidateSet('blocked','normal')][string]$Mode,
+                [ValidatePattern('^[a-f0-9]{64}$')][string]$ZipDigest,
+                [ValidatePattern('^[a-f0-9]{64}$')][string]$ExeDigest)
+          $ErrorActionPreference = 'Stop'
+          if (!$DisposableGuest -or !$IsWindows -or !$ZipDigest -or !$ExeDigest -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
+              $env:CANDIDATE -cne 'c18d0cfe63990cd8f8fc27ffb02d90cb054a85aa' -or
+              $env:GITHUB_REF -cne 'refs/heads/codex/verify-windows-c18d0cf' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne $GuestArch -or
+              [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $GuestArch -or
+              ![Environment]::Is64BitProcess -or ![Environment]::UserInteractive -or
+              [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+              [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA' -or
+              $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or ![IO.Directory]::Exists($env:RUNNER_TEMP) -or
+              $env:CLIPRIVA_ISOLATED_SMOKE -or $env:WEBVIEW2_USER_DATA_FOLDER -or
+              $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -or $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER) {
+            throw 'Fresh, dedicated interactive guest required'
+          }
+          $os = Get-CimInstance -ClassName Win32_OperatingSystem
+          if (($GuestArch -eq 'ARM64' -and ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000)) -or
+              ($GuestArch -eq 'X64' -and $os.ProductType -ne 3)) { throw 'Unexpected guest OS' }
+          $local = [Environment]::GetFolderPath('LocalApplicationData')
+          if (!$local -or (Test-Path (Join-Path $local 'com.clipriva.desktop.windows-preview')) -or
+              (Get-Process -Name ClipRiva -ErrorAction SilentlyContinue)) { throw 'Guest not fresh' }
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms,WindowsBase
+          if ([Windows.Forms.SystemInformation]::TerminalServerSession) { throw 'No redirected session allowed' }
+          $langs = @([Windows.Forms.InputLanguage]::InstalledInputLanguages | Where-Object { $_.Culture.Name -in 'zh-CN','zh-Hans' })
+          Write-Host "Guest arch=$GuestArch build=$($os.BuildNumber) product=$($os.ProductType) installedChineseInputs=$($langs.Count)"
+          $zips = @(Get-Item "$env:RUNNER_TEMP/review/*.zip")
+          if ($zips.Count -ne 1 -or (Get-FileHash $zips[0].FullName).Hash -ne $ZipDigest) { throw 'Unexpected ZIP' }
+          $clean = Join-Path $env:RUNNER_TEMP '全新 解压'
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $clean
+          $exe = Join-Path $clean 'ClipRiva.exe'
+          if ((Get-FileHash $exe).Hash -ne $ExeDigest) { throw 'Unexpected EXE' }
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class GuestCheck {
+            // Claim just the product's default chord on a dedicated test runner. No keys are sent.
+            [DllImport("user32.dll",ExactSpelling=true)] static extern bool RegisterHotKey(IntPtr hwnd, int id, uint mods, uint key);
+            [DllImport("user32.dll",ExactSpelling=true)] static extern bool UnregisterHotKey(IntPtr hwnd, int id);
+            public static bool ReserveDefault() => RegisterHotKey(IntPtr.Zero,0x3731,0x0002 | 0x0004,0x20);
+            public static bool ReleaseDefault() => UnregisterHotKey(IntPtr.Zero,0x3731);
+            delegate bool Visit(IntPtr w, IntPtr data);
+            [DllImport("user32.dll")] static extern bool EnumWindows(Visit callback, IntPtr data);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w,System.Text.StringBuilder title,int length);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,System.Text.StringBuilder name,int length);
+            [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
+            [StructLayout(LayoutKind.Sequential)] struct Entry {
+              public uint Size;
+              public IntPtr Window;
+              public uint Id;
+              public Guid Guid;
+            }
+            [StructLayout(LayoutKind.Sequential)] struct Box { public int Left, Top, Right, Bottom; }
+            [DllImport("shell32.dll",ExactSpelling=true)] static extern int Shell_NotifyIconGetRect(ref Entry entry,out Box box);
+            static IntPtr UniqueWindow(uint pid,bool tray,bool quick=false) {
+              int count=0;
+              IntPtr result=IntPtr.Zero;
+              if (!EnumWindows((w,unused)=>{
+                if (!Owns(w,pid)) return true;
+                var label=new System.Text.StringBuilder(128);
+                if (tray) {
+                  GetClassName(w,label,label.Capacity);
+                  if (label.ToString()!="tray_icon_app") return true;
+                } else {
+                  GetWindowText(w,label,label.Capacity);
+                  if (quick) { if (label.ToString()!="ClipRiva 快速搜索") return true; }
+                  else if (label.ToString()!="ClipRiva" || !IsWindowVisible(w) || IsIconic(w)) return true;
+                }
+                count++; result=w; return true;
+              },IntPtr.Zero)) return IntPtr.Zero;
+              return count==1 ? result : IntPtr.Zero;
+            }
+            public static IntPtr Quick(uint pid) => UniqueWindow(pid,false,true);
+            public static bool HasHost(uint pid) => UniqueWindow(pid,true)!=IntPtr.Zero;
+            public static IntPtr History(uint pid) => UniqueWindow(pid,false);
+            // Read only rectangles registered by this test application's tray-icon 0.27 host.
+            // https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shell_notifyicongetrect
+            public static int[] TrayCenter(uint pid) {
+              IntPtr w=UniqueWindow(pid,true);
+              if (w==IntPtr.Zero) return null;
+              int[] result=null;
+              for (uint id=1;id<=4;id++) {
+                var item=new Entry { Size=(uint)Marshal.SizeOf<Entry>(), Window=w, Id=id, Guid=Guid.Empty };
+                if (Shell_NotifyIconGetRect(ref item,out Box b)!=0) continue;
+                int width=b.Right-b.Left, height=b.Bottom-b.Top;
+                if (result!=null || width<4 || height<4 || width>160 || height>160) return null;
+                result=new int[] {b.Left+width/2,b.Top+height/2};
+              }
+              return Owns(w,pid) ? result : null;
+            }
+            [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+            [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+            public static bool HasPrivacyMarker() {
+              var id=RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+              return id>0 && IsClipboardFormatAvailable(id) && IsClipboardFormatAvailable(13);
+            }
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            public static IntPtr ForegroundQuick(uint pid) {
+              var w=GetForegroundWindow();
+              if (!Owns(w,pid) || !IsWindowVisible(w) || IsIconic(w)) return IntPtr.Zero;
+              var title=new System.Text.StringBuilder(128);
+              GetWindowText(w,title,title.Capacity);
+              return title.ToString()=="ClipRiva 快速搜索" && GetForegroundWindow()==w ? w : IntPtr.Zero;
+            }
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out uint pid);
+            public static bool Owns(IntPtr w,uint pid) => w!=IntPtr.Zero && GetWindowThreadProcessId(w,out uint owner)>0 && owner==pid;
+          }
+          "@
+          $desc = [Windows.Automation.TreeScope]::Descendants
+          $top = [Windows.Automation.TreeScope]::Children
+          $any = [Windows.Automation.Condition]::TrueCondition
+          $root = [Windows.Automation.AutomationElement]::RootElement
+          function Wait-GuestCheck([scriptblock]$Check) {
+            for ($n=0;$n -lt 70;$n++) {
+              if ($script:app.HasExited) { throw 'Unexpected child exit' }
+              try { if (& $Check) { return } } catch [Windows.Automation.ElementNotAvailableException] {}
+              Start-Sleep -Milliseconds 200
+            }
+            throw 'Expected guest state unavailable'
+          }
+          function Find-GuestAction($Parent,[string]$Label,[string]$Control) {
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label)
+            $matchesFound = @($Parent.FindAll($desc,$byName) | Where-Object {
+              $_.Current.ControlType.ProgrammaticName -eq "ControlType.$Control" -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen
+            })
+            if ($matchesFound.Count -eq 1) { return $matchesFound[0] }
+          }
+          function Find-GuestMain([string]$Label,[string]$Control='Button') {
+            if (![GuestCheck]::Owns($script:hwnd,$script:app.Id) -or [GuestCheck]::History($script:app.Id) -ne $script:hwnd) { return }
+            Find-GuestAction ([Windows.Automation.AutomationElement]::FromHandle($script:hwnd)) $Label $Control
+          }
+          function Invoke-GuestMain([string]$Label) {
+            Wait-GuestCheck { $null -ne (Find-GuestMain $Label) }
+            (Find-GuestMain $Label).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 550
+          }
+          function Get-GuestActionCount {
+            if (![GuestCheck]::Owns($script:hwnd,$script:app.Id)) { throw 'Main window owner changed' }
+            $main = [Windows.Automation.AutomationElement]::FromHandle($script:hwnd)
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
+            $main.FindAll($desc,$byName).Count
+          }
+          function Read-GuestQuick([string]$Point) {
+            $win = [GuestCheck]::Quick($app.Id)
+            if ($win -eq [IntPtr]::Zero) { throw 'No unique test popup' }
+            $fg = [GuestCheck]::GetForegroundWindow()
+            $shown = [GuestCheck]::IsWindowVisible($win)
+            $active = [GuestCheck]::ForegroundQuick($app.Id) -eq $win
+            $own = [GuestCheck]::Owns($fg,$app.Id)
+            $foreign = $fg -ne [IntPtr]::Zero -and !$own
+            $count = 0
+            if ($shown) {
+              $root = [Windows.Automation.AutomationElement]::FromHandle($win)
+              $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
+              $count = @($root.FindAll($desc,$byName) | Where-Object { !$_.Current.IsOffscreen }).Count
+            }
+            Write-Host "QA popup $Point visible=$shown focused=$active foreignForeground=$foreign mainForeground=$($fg -eq $hwnd) fixtureForeground=$($fg -eq $fixture.Handle) visibleActions=$count"
+            return @{ visible=$shown; active=$active; fixture=($fg -eq $fixture.Handle); foreign=$foreign; count=$count }
+          }
+          $reserved = $false
+          $fixture = [Windows.Forms.Form]::new()
+          $stage = 'reserve'
+          try {
+            $reserved = [GuestCheck]::ReserveDefault()
+            if (!$reserved) { throw 'No chord available' }
+            $stage = 'startup'
+            $app = Start-Process -FilePath $exe -PassThru
+            Wait-GuestCheck { [GuestCheck]::History($app.Id) -ne [IntPtr]::Zero }
+            $hwnd = [GuestCheck]::History($app.Id)
+            Wait-GuestCheck { $null -ne (Find-GuestMain '快捷键不可用，点此更改') }
+            if (![GuestCheck]::ReleaseDefault()) { throw 'Failed to release chord' }
+            $reserved = $false
+            $stage = 'consent visible'
+            Invoke-GuestMain '启用采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+            $stage = 'write one synthetic row'
+            [Windows.Forms.Clipboard]::SetText('QA plain window fixture')
+            if (![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID)) { throw 'Unexpected synthetic owner' }
+            $stage = 'verify one live action'
+            Wait-GuestCheck { (Get-GuestActionCount) -eq 1 }
+            $stage = 'tray registration'
+            $xy = [GuestCheck]::TrayCenter($app.Id)
+            Write-Host "QA tray host=$([GuestCheck]::HasHost($app.Id)) registeredRect=$($null -ne $xy)"
+            if ($xy) {
+              try {
+                $pt = [Windows.Point]::new($xy[0],$xy[1])
+                $shells = @(Get-Process explorer -ErrorAction Stop | ForEach-Object { $_.Id })
+                $n = [Windows.Automation.AutomationElement]::FromPoint($pt)
+                for ($i=0; $n -and $i -lt 6; $i++) {
+                  $info = $n.Current
+                  if ($info.ProcessId -notin $shells) { Write-Host "QA tray level=$i explorer=False"; break }
+                  $match = $info.Name -like '*ClipRiva*'
+                  $tooltip = $info.Name -like '*本地剪贴板*'
+                  $overflow = $info.Name -match 'hidden icons|overflow|notification area'
+                  $button = $info.ControlType -eq [Windows.Automation.ControlType]::Button
+                  $notify = $info.ClassName -in 'ToolbarWindow32','TrayNotifyWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland','SystemTray.NotifyIconView'
+                  Write-Host "QA tray level=$i explorer=True appMatch=$match tip=$tooltip overflow=$overflow button=$button notification=$notify"
+                  $n = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($n)
+                }
+              } catch { Write-Host 'QA tray metadata unavailable' }
+            }
+            # Test the two outcomes separately. A refused request must leave no exposed
+            # history. When the popup acquired the foreground, observe its actual loss
+            # before drawing a conclusion about the external-window transition.
+            $stage = 'before popup'
+            $before = Read-GuestQuick 'before'
+            if ($before.visible -or $before.count -ne 0) { throw 'Unexpected visible popup' }
+            $stage = 'open popup via unique UIA action'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '快速搜索') }
+            $button = Find-GuestMain '快速搜索'
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Write-Host 'QA verified unique UIA button invoked once'
+            $samples = @()
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            foreach ($ms in @(80,180,320,550,1000,2150)) {
+              $delay = $ms - $timer.ElapsedMilliseconds
+              if ($delay -gt 0) { Start-Sleep -Milliseconds $delay }
+              $sample = Read-GuestQuick "open$($timer.ElapsedMilliseconds)ms"
+              $samples += $sample
+            }
+            if (@($samples | Where-Object { !$_.active -and $_.count -gt 0 }).Count -gt 0) {
+              throw 'Visible history without foreground'
+            }
+            $settled = $samples[-1]
+            if ($settled.active) {
+              $stage = 'focused result'
+              if (!$settled.visible -or $settled.count -ne 1) { throw 'Expected one visible synthetic action' }
+              Write-Host 'QA popup acquired foreground with one visible action'
+            } else {
+              $stage = 'declined foreground'
+              if ($settled.visible -or $settled.count -ne 0) { throw 'Popup still visible without foreground' }
+              if (!$before.foreign -or !$settled.foreign) { throw 'No external foreground control' }
+              if (@($samples | Where-Object { $_.active }).Count -eq 0) {
+                Write-Host 'PASS guest foreign foreground retained and no exposed actions after UIA request'
+              } else {
+                Write-Host 'PASS guest quick window dismissed when initial foreground was lost'
+              }
+            }
+            $stage = 'observe popup after appearance of blank guest window'
+            $fixture.Show()
+            [Windows.Forms.Application]::DoEvents()
+            if (![GuestCheck]::Owns($fixture.Handle,$PID)) { throw 'Unexpected fixture owner' }
+            Start-Sleep -Milliseconds 1200
+            [Windows.Forms.Application]::DoEvents()
+            $third = Read-GuestQuick 'afterFixture'
+            Start-Sleep -Seconds 2
+            [Windows.Forms.Application]::DoEvents()
+            $last = Read-GuestQuick 'afterFixture3200ms'
+            if ($third.visible -or $last.visible -or $third.count -or $last.count) { throw 'Popup remained or reopened' }
+            if ($settled.active) {
+              if (!$third.fixture -or !$last.fixture) { throw 'External foreground transition not confirmed' }
+              Write-Host 'PASS guest focused popup hidden after verified move to blank test window'
+            } else {
+              if (!$last.foreign -or !$third.foreign) { throw 'Foreground changed unexpectedly' }
+              Write-Host 'PASS guest no reopening with another process in front'
+            }
+            if ($app.HasExited -or ![GuestCheck]::Owns($hwnd,$app.Id) -or (Get-GuestActionCount) -ne 1) {
+              throw 'Expected live main window with one test action'
+            }
+          } catch {
+            Write-Host "QA incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber)"
+            throw 'Dedicated popup diagnostic did not pass'
+          } finally {
+            if ($reserved) { [void][GuestCheck]::ReleaseDefault() }
+            $fixture.Dispose()
+            if ($app -and !$app.HasExited) { $app.Kill() }
+          }
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'shell-guest.ps1'
+          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '5c422b70d12fe960b26957685250173d61206f12882efa681c335feae8bb9189') { throw 'Unexpected test script' }
+          pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode '${{ matrix.mode }}' -ZipDigest '350caea44e6725ec7601adf0728be49392a72219235f14c35d34b260cd4f9196' -ExeDigest '80fe48e92ed5b9c900639d42142a8b5376f862fcad3139e842dd802df5b546de'
+          if ($LASTEXITCODE) { throw 'Independent shell verification incomplete' }
+          if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
