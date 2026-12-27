@@ -1,4 +1,4 @@
-name: Request and verify a live Chinese input locale before exercising Pinyin on a fresh VM
+name: Verify the actual keyboard recipient and exercise real Pinyin in its focused WebView
 on:
   push:
     branches: [codex/verify-windows-cbf5db7]
@@ -12,7 +12,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  pinyin-layout:
+  focused-layout:
     strategy:
       fail-fast: false
       matrix:
@@ -249,6 +249,36 @@ jobs:
               foreach(var v in all)if((v.ToInt64()&65535)==0x0804){++found; hkl=v;}
               return found;
             }
+            // The WebView may be hosted by a different thread from the app frame.
+            // Pin the native descendant, foreground owner and actual keyboard recipient.
+            static IntPtr editHost;
+            static uint editThread,editPid;
+            public static uint PendingRecipient(IntPtr w,uint expected) {
+              if(!FocusWithin(w,expected,out uint t) || editHost!=IntPtr.Zero)return 0;
+              var g=new GuiInfo{size=(uint)Marshal.SizeOf<GuiInfo>()};
+              if(!GetGUIThreadInfo(0,ref g) || g.active!=w || g.focus==IntPtr.Zero ||
+                 GetAncestor(g.focus,2)!=w || GetWindowThreadProcessId(g.focus,out uint pid)!=t ||
+                 pid==0 || !ActiveQuick(w,expected))return 0;
+              editHost=g.focus; editThread=t; editPid=pid;
+              return pid;
+            }
+            public static bool VerifiedRecipient(IntPtr w,uint expected) {
+              if(editHost==IntPtr.Zero || !FocusWithin(w,expected,out uint t) || t!=editThread)return false;
+              var g=new GuiInfo{size=(uint)Marshal.SizeOf<GuiInfo>()};
+              return GetGUIThreadInfo(0,ref g) && g.active==w && g.focus==editHost &&
+                GetAncestor(g.focus,2)==w && GetWindowThreadProcessId(editHost,out uint pid)==editThread &&
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
+          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Stage guest assertions 2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
+                pid==editPid && (GetKeyboardLayout(editThread).ToInt64()&65535)==0x0804 &&
+                GuestCheck.Owns(w,expected) && ActiveQuick(w,expected);
+            }
             public static bool FocusedChinese(IntPtr w,uint expected) =>
               FocusWithin(w,expected,out uint t) && (GetKeyboardLayout(t).ToInt64() & 65535)==0x0804;
             public static int SelectSimplified(IntPtr w,uint expected) {
@@ -267,16 +297,7 @@ jobs:
               if (code!=78 && code!=73 && code!=49 && code!=13) return false;
               foreach (int key in new []{16,17,18,91,92}) if (GetAsyncKeyState(key)<0) return false;
               Input[] pair={new Input {type=1,key=code},new Input {type=1,key=code,flags=2}};
-          '@
-          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
-          if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
-          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Stage guest assertions 2
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptBody = @'
-              return GuestCheck.InputMatch()==1 && PinyinLayout(w,expected) && FocusedChinese(w,expected) &&
+              return GuestCheck.InputMatch()==1 && VerifiedRecipient(w,expected) && FocusedChinese(w,expected) &&
                 SendInput(2,pair,Marshal.SizeOf<Input>())==2;
             }
 
@@ -456,6 +477,14 @@ jobs:
             Start-Sleep -Milliseconds 550
           }
           function Get-GuestActionCount {
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Stage guest assertions 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
             if (![GuestCheck]::Owns($script:hwnd,$script:app.Id)) { throw 'Main window owner changed' }
             $main = [Windows.Automation.AutomationElement]::FromHandle($script:hwnd)
             $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
@@ -482,14 +511,6 @@ jobs:
           }
           function Test-HiddenQuick {
             return !$app.HasExited -and [GuestCheck]::Owns($popup,$app.Id) -and
-          '@
-          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
-          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Stage guest assertions 3
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptBody = @'
               [GuestCheck]::Quick($app.Id) -eq $popup -and ![GuestCheck]::IsWindowVisible($popup)
           }
           function Open-GuestPopup {
@@ -665,12 +686,36 @@ jobs:
             if ($selection -lt 0) { throw 'Unverified layout request' }
             Start-Sleep -Milliseconds 1250
             Write-Host "QA hostAfter=$([QAClip]::PinyinLayout($popup,$app.Id)) focusedAfter=$([QAClip]::FocusedChinese($popup,$app.Id))"
-            Wait-GuestCheck { [QAClip]::PinyinLayout($popup,$app.Id) -and [QAClip]::FocusedChinese($popup,$app.Id) -and (Test-ActiveQuick) }
+            Wait-GuestCheck { [QAClip]::FocusedChinese($popup,$app.Id) -and (Test-ActiveQuick) }
+            $stage='verify actual keyboard recipient and WebView ancestry'
+            $recipient=[QAClip]::PendingRecipient($popup,$app.Id)
+            if (!$recipient) { throw 'Missing focused child' }
+            $cursor=[uint32]$recipient
+            $depth=0
+            while ($cursor -ne $app.Id -and $depth -lt 6) {
+              $node=@(Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $cursor" -Property ProcessId,ParentProcessId,SessionId,Name)
+              if ($node.Count -ne 1 -or $node[0].ProcessId -ne $cursor -or $node[0].SessionId -ne $app.SessionId -or
+                  $node[0].Name -ine 'msedgewebview2.exe' -or !$node[0].ParentProcessId) { throw 'Unrelated process' }
+              $cursor=$node[0].ParentProcessId
+              $depth++
+            }
+            if ($cursor -ne $app.Id -or $app.HasExited -or !(Test-ActiveQuick) -or ![QAClip]::VerifiedRecipient($popup,$app.Id)) {
+              throw 'Unverified recipient'
+            }
+            Write-Host "QA verified descendant=True webviewLevels=$depth activeLanguage=True"
             Confirm-GuestSequence $seq
             Confirm-GuestRows activeProfile 1 1
             $stage='verify guest Pinyin keyboard and search field'
             function Get-GuestEdit {
-              if ($app.HasExited -or [GuestCheck]::InputMatch() -ne 1 -or ![QAClip]::PinyinLayout($popup,$app.Id) -or ![QAClip]::FocusedChinese($popup,$app.Id)) {
+              if ($app.HasExited -or [GuestCheck]::InputMatch() -ne 1 -or ![QAClip]::VerifiedRecipient($popup,$app.Id) -or ![QAClip]::FocusedChinese($popup,$app.Id)) {
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Verify dedicated guest scenarios
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
                 throw 'Unverified input layout or foreground'
               }
               $area=[Windows.Automation.AutomationElement]::FromHandle($popup)
@@ -690,13 +735,15 @@ jobs:
               if (!$f.Current.HasKeyboardFocus -or ![QAClip]::TypeGuestKey($popup,$app.Id,$Code)) { throw 'Refused test input' }
               Start-Sleep -Milliseconds 350
             }
-            Write-Host "QA simplifiedLayout=$([QAClip]::PinyinLayout($popup,$app.Id))"
+            Write-Host "QA verifiedRecipientLayout=$([QAClip]::VerifiedRecipient($popup,$app.Id))"
             if ((Read-GuestQuery) -cne '') { throw 'Unexpected initial query' }
             $stage='verify a real candidate through virtual key input only'
             Send-GuestKey 78
             Send-GuestKey 73
             Start-Sleep -Milliseconds 400
             Send-GuestKey 49
+            $observed=Read-GuestQuery
+            Write-Host "QA candidateExpected=$($observed -ceq '你') literalKeys=$($observed -ieq 'ni1') unconverted=$($observed -ieq 'ni') noChange=$($observed -ceq '')"
             Wait-GuestCheck { (Read-GuestQuery) -ceq '你' }
             Confirm-GuestSequence $seq
             Confirm-GuestRows firstConversion 1 1
@@ -720,14 +767,6 @@ jobs:
             Exit-GuestFromSettings
 
           } catch {
-          '@
-          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
-          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Verify dedicated guest scenarios
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptBody = @'
             Write-Host "QA incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber)"
             try {
               if ($app -and !$app.HasExited -and [GuestCheck]::Owns($hwnd,$app.Id)) {
@@ -744,7 +783,7 @@ jobs:
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '5d2f6dba90a3103d31f5e2ff2724841efd43139b679d1bb3d7df7ac79b5095e7') { throw 'Unexpected guest script' }
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '455eda97feda05c5252c92ea9a7b96febf22d8536a8bc1b65d11cb0061e962a0') { throw 'Unexpected guest script' }
           pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -Scenario ime -ZipDigest 'ff86c17fde965234f046bf83a277f23834ddbf91c69270bdbaef7d648b1a2f64' -ExeDigest '5f1eaf3919757c3e911e001f2f65a7825ea436aad3e9d05f1f1992900701ff45'
           if ($LASTEXITCODE) { throw 'Independent guest verification incomplete' }
           if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
