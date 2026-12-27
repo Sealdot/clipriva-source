@@ -1,0 +1,189 @@
+name: Verify Windows source and shared dependencies
+on:
+  push:
+    branches: [codex/verify-windows-e8b0cc2]
+permissions:
+  contents: read
+env:
+  CANDIDATE: e8b0cc248025e658ac6de0787b61a2ce22ffc4e6
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Check the exact candidate and bootstrap pinned tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain) -or (Test-Path .env)) { throw 'Unexpected checkout' }
+          git rev-parse HEAD
+          node scripts/check-release-version.mjs
+          if ($LASTEXITCODE) { throw 'Version mismatch' }
+          rustup toolchain install 1.97.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
+          if ($LASTEXITCODE) { throw 'Rust toolchain failed' }
+          rustc -vV
+          if (!(Test-Path (Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'))) {
+            rustup component add rust-docs
+            if ($LASTEXITCODE) { throw 'Rust attribution missing' }
+          }
+          python -c "import sys,zlib; assert sys.version_info >= (3,11); print(sys.version, zlib.ZLIB_RUNTIME_VERSION)"
+          if ($LASTEXITCODE) { throw 'Python version' }
+          $tools = Join-Path $env:RUNNER_TEMP 'pin'
+          New-Item -ItemType Directory $tools | Out-Null
+          Copy-Item tools/ci-pnpm/package*.json $tools
+          npm.cmd ci --prefix $tools --ignore-scripts --registry=https://registry.npmjs.org
+          if ($LASTEXITCODE) { throw 'pnpm bootstrap' }
+          "$tools\node_modules\.bin" >> $env:GITHUB_PATH
+      - name: Build and test on Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PYTHONUTF8 = '1'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'ct'
+          $dest = Join-Path $env:RUNNER_TEMP 'candidate'
+          ./scripts/windows/build.ps1 -Output $dest -RunChecks
+          if ($LASTEXITCODE) { throw 'Build or verification failed' }
+          if (git status --porcelain --untracked-files=all) { throw 'Dirty checkout' }
+          Copy-Item "$dest\build-cache\dependency-licenses.json" $dest
+          $zip = Get-Item "$dest\*.zip"
+          $expected = (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expected) { throw 'ZIP mismatch' }
+          $clean = Join-Path $env:RUNNER_TEMP '解压 复验'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
+          $manifest = Get-Content -LiteralPath ($zip.FullName -replace '\.zip$','.files.sha256')
+          if ((Get-ChildItem $clean -File -Recurse).Count -ne $manifest.Count) { throw 'File count mismatch' }
+          foreach ($line in $manifest) {
+            $hash, $size, $file = $line -split '  ', 3
+            if ($file -notmatch '^[A-Za-z0-9_.-]+$') { throw 'Unexpected file' }
+            $p = Join-Path $clean $file
+            if ((Get-Item $p).Length -ne [long]$size -or (Get-FileHash $p).Hash -ne $hash) { throw 'Manifest mismatch' }
+          }
+          $exe = Join-Path $clean 'ClipRiva.exe'
+          (Get-FileHash $exe).Hash
+          ./scripts/windows/smoke.ps1 -Exe $exe
+          ./scripts/windows/smoke.ps1 -Exe $exe
+          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
+      - name: Retain only the reviewed package inputs for independent QA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: win-x64-review
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/candidate/*.zip
+            ${{ runner.temp }}/candidate/*.sha256
+            ${{ runner.temp }}/candidate/dependency-licenses.json
+  isolated:
+    needs: windows
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: win-x64-review
+          path: ${{ runner.temp }}/review
+      - name: Verify clean install and synthetic input in a disposable VM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
+          $zip = Get-Item "$env:RUNNER_TEMP\review\*.zip"
+          if ((Get-FileHash $zip.FullName).Hash -ne (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]) { throw 'ZIP mismatch' }
+          $clean = Join-Path $env:RUNNER_TEMP '独立 验收'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
+          $exe = Join-Path $clean 'ClipRiva.exe'
+          ./scripts/windows/smoke.ps1 -Exe $exe
+          pwsh -NoProfile -STA -File scripts/windows/disposable.ps1 -Exe $exe -DisposableGitHubRunner
+          if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Check pinned revisions and install dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test ! -e .env
+          git rev-parse HEAD
+          tools="$RUNNER_TEMP/clipriva-ci-pnpm"
+          mkdir -p "$tools"
+          cp tools/ci-pnpm/package*.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --registry=https://registry.npmjs.org
+          export PATH="$tools/node_modules/.bin:$PATH"
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(pnpm --version)" = "11.28.6"
+          rustc -vV
+          pnpm install --frozen-lockfile
+      - name: Shared dependency and application regression checks
+        run: |
+          set -euo pipefail
+          pnpm release:verify
+          cargo build --locked --manifest-path src-tauri/Cargo.toml
+          sh scripts/verify-macos-native-build.sh
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Locked dependency and license review
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/clipriva-source-evidence"
+          mkdir -p "$evidence"
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          test -n "$target"
+          pnpm licenses list --json > "$RUNNER_TEMP/node-licenses.json"
+          for platform in "$target" all-platforms; do
+            flags=(--format-version 1)
+            out="$evidence"
+            if [[ "$platform" == all-platforms ]]; then
+              out="$evidence/all-platforms"
+            else
+              flags+=(--filter-platform "$target")
+            fi
+            cargo metadata --manifest-path src-tauri/Cargo.toml --locked --all-features "${flags[@]}" > "$RUNNER_TEMP/cargo-meta.json"
+            python3 scripts/review-dependency-licenses.py --node-metadata "$RUNNER_TEMP/node-licenses.json" --cargo-metadata "$RUNNER_TEMP/cargo-meta.json" --target "$platform" --commit "$CANDIDATE" --output "$out"
+          done
+      - name: Production Node audit
+        if: ${{ !cancelled() }}
+        run: pnpm audit --prod --registry=https://registry.npmjs.org --json > "$RUNNER_TEMP/node-prod.json"
+      - name: Apply the repository Rust advisory policy
+        if: ${{ !cancelled() }}
+        run: bash scripts/audit-rust.sh
+      - name: Retain portable metadata only
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-and-all-targets
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/clipriva-source-evidence/dependency-licenses.json
+            ${{ runner.temp }}/clipriva-source-evidence/all-platforms/dependency-licenses.json
+            ${{ runner.temp }}/clipriva-source-evidence/rust-audit-provenance.txt
