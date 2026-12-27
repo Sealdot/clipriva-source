@@ -13,6 +13,7 @@ if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') { throw 'Require
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
 if ([IO.Path]::GetFileName($Exe) -ne 'ClipRiva.exe') { throw 'Unexpected executable' }
 . "$PSScriptRoot/quick-check.ps1"
+. "$PSScriptRoot/main-check.ps1"
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 Add-Type -TypeDefinition @"
 using System;
@@ -200,6 +201,36 @@ function Wait-ClipQuick([int]$Expected) {
     }
   }
 }
+function Read-ClipButton([string]$Name) {
+  if ($script:window -ne $script:main) { throw 'Main window required' }
+  Assert-ClipForeground
+  $root = [Windows.Automation.AutomationElement]::FromHandle($script:main)
+  $nodes = Find-ClipNodes $root $Name
+  $buttons = @(foreach ($node in $nodes) {
+    if ($node.Current.ControlType -eq [Windows.Automation.ControlType]::Button) { $node }
+  })
+  $result = @{ Matches=$buttons.Count; Enabled=$false; Visible=$false; Pattern=$null }
+  if ($buttons.Count -eq 1) {
+    $result.Enabled = $buttons[0].Current.IsEnabled
+    $result.Visible = !$buttons[0].Current.IsOffscreen
+    if ($result.Enabled -and $result.Visible) {
+      $result.Pattern = $buttons[0].GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)
+    }
+  }
+  return $result
+}
+function Test-ClipRecycled {
+  $dbFile = Join-Path $profilePath 'clipriva.sqlite3'
+  $result = python -c "import sqlite3,sys,pathlib; db=sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri()+'?mode=ro',uri=True); print(db.execute('SELECT COUNT(*) FROM clipboard_items WHERE deleted_at IS NOT NULL').fetchone()[0])" $dbFile 2>$null
+  return $LASTEXITCODE -eq 0 -and $result -eq '3'
+}
+function Test-ClipEmpty {
+  $root = [Windows.Automation.AutomationElement]::FromHandle($script:main)
+  return (Find-ClipNodes $root '暂无剪贴历史').Count -gt 0 -and
+    (Find-ClipNodes $root '恢复到剪贴板').Count -eq 0 -and
+    (Find-ClipNodes $root '全部移入回收站').Count -eq 0 -and
+    (Test-ClipCount 0) -and (Test-ClipRecycled)
+}
 function Invoke-ClipControl([string]$Name) {
   Wait-ClipCondition { $null -ne (Find-ClipControl $Name) }
   $button = Find-ClipControl $Name
@@ -315,6 +346,8 @@ try {
   Send-ClipTestKey '{ENTER}'
   $enterSent = $true
   Wait-ClipCondition { [Windows.Forms.Clipboard]::GetText() -ceq $first }
+  $stage = 'C01 popup dismissed after restore'
+  Wait-ClipCondition { ![QAClip]::Visible($script:window) }
   $script:window = $script:main
   $stage = 'C01 stable history and single use'
   Start-Sleep -Seconds 1
@@ -332,25 +365,40 @@ try {
   if (!(Test-ClipCount 2)) { throw 'pause or filter failed' }
   [Windows.Forms.Clipboard]::SetText('冲突后再试 📎')
   Wait-ClipCondition { Test-ClipCount 3 }
-  $stage = 'C06 clear, exit and reopen'
-  Invoke-ClipControl '清空历史'
-  Invoke-ClipControl '移入回收站'
-  Wait-ClipCondition { Test-ClipCount 0 }
-  Invoke-ClipControl '偏好设置'
-  Invoke-ClipControl '退出 ClipRiva'
-  if (!$script:child.WaitForExit(8000) -or $script:child.ExitCode -ne 0) { throw 'quit failed' }
+  $stage = 'C06 refreshed history before clear'
+  Wait-ClipCondition {
+    Assert-ClipForeground
+    $root = [Windows.Automation.AutomationElement]::FromHandle($script:main)
+    (Find-ClipNodes $root '恢复到剪贴板').Count -eq 3 -and
+      (Find-ClipNodes $root '全部移入回收站').Count -eq 0
+  }
+  $stage = 'C06 open bulk confirmation'
+  Invoke-ClipChecked '清空历史' {
+    $null -ne (Read-ClipButton '全部移入回收站').Pattern -and (Test-ClipCount 3)
+  }
+  $stage = 'C06 confirm all three moved to recycle bin'
+  Invoke-ClipChecked '全部移入回收站' { Test-ClipEmpty }
+  $stage = 'C06 open preferences before restart'
+  Invoke-ClipChecked '偏好设置' { $null -ne (Read-ClipButton '退出 ClipRiva').Pattern }
+  $stage = 'C06 clean exit before restart'
+  Invoke-ClipChecked '退出 ClipRiva' -Quit
+  $stage = 'C06 reopen the same profile'
   Start-ClipPreview
-  Wait-ClipCondition { $null -ne (Find-ClipControl '暂无剪贴历史') }
-  if (!(Test-ClipCount 0)) { throw 'restart failed' }
-  Invoke-ClipControl '偏好设置'
-  Invoke-ClipControl '退出 ClipRiva'
-  if (!$script:child.WaitForExit(8000) -or $script:child.ExitCode -ne 0) { throw 'quit failed' }
+  $stage = 'C06 verify empty history and three recycled rows'
+  Wait-ClipCondition { [QAClip]::Active($script:main,$script:child.Id) -and (Test-ClipEmpty) }
+  $stage = 'C06 open preferences after restart'
+  Invoke-ClipChecked '偏好设置' { $null -ne (Read-ClipButton '退出 ClipRiva').Pattern }
+  $stage = 'C06 final clean exit'
+  Invoke-ClipChecked '退出 ClipRiva' -Quit
   'PASS disposable Windows clipboard, hotkey and UI integration'
 } catch {
   $line = $_.InvocationInfo.ScriptLineNumber
   if ($stage -like 'C01 *') {
     $active = !$script:child.HasExited -and [QAClip]::Active($script:window,$script:child.Id)
     Write-Output "C01 querySent=$querySent enterSent=$enterSent activeNow=$active invalidated=$invalidated $detail"
+  }
+  if ($stage -like 'C06 *') {
+    Write-Output "C06 alive=$(!$script:child.HasExited) invalidated=$invalidated $detail"
   }
   throw "Disposable check failed at $stage (line $line) $detail"
 } finally {

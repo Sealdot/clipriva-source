@@ -451,7 +451,7 @@ export function Workspace({ quick }: { quick: boolean }) {
                     setConfirmation(undefined);
                   }}
                 >
-                  {confirmation.action === "clear" ? "移入回收站" : "确认永久删除"}
+                  {confirmation.action === "clear" ? "全部移入回收站" : "确认永久删除"}
                 </button>
               </div>
             )}

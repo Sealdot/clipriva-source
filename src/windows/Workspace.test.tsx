@@ -124,6 +124,27 @@ describe("Windows preview", () => {
     fireEvent.click(screen.getByText("取消"));
     expect(bridge).not.toHaveBeenCalledWith("win_cleanup", expect.anything());
   });
+  it("C06 distinguishes the single bulk action from every individual trash button", async () => {
+    let cleared = false;
+    bridge.mockImplementation(async (command) => {
+      if (command === "win_state") return state;
+      if (command === "win_search") return cleared ? [] : samples;
+      if (command === "win_cleanup") cleared = true;
+    });
+    render(<Workspace quick={false} />);
+    await screen.findByText("橙色纸船 07");
+    fireEvent.click(screen.getByRole("button", { name: "清空历史" }));
+    expect(screen.getByText("将全部历史移入回收站？")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "移入回收站" })).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "全部移入回收站" }));
+    expect(screen.queryByRole("button", { name: "全部移入回收站" })).toBeNull();
+    expect(await screen.findByText("暂无剪贴历史")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "移入回收站" })).toBeNull();
+    expect(bridge.mock.calls.filter(([name]) => name === "win_cleanup")).toEqual([
+      ["win_cleanup", { action: "clear", id: "" }],
+    ]);
+  });
+
   it("C07 still opens Quick Paste and offers a new key after conflict", async () => {
     bridge.mockResolvedValueOnce({ ...state, conflict: true }).mockResolvedValueOnce([]);
     render(<Workspace quick={false} />);

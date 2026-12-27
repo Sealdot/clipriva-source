@@ -65,6 +65,33 @@ action. Disappearing elements invalidate the full observation during bounded wai
 Failures at an action stop the test. No control text, runtime IDs or handles are logged.
 Use the stage, dispatch flags and counts to separate pre-input failures from later ones.
 
+## Instance, focus and cleanup regressions
+
+On 075432b, both hosted images passed the initial focus check and Unicode restore.
+ValuePattern input was followed by a hidden window before Enter. The timing alone
+does not identify the cause. The Windows runtime now distinguishes WebView focus
+events from loss of the native foreground. A different or unknown foreground
+dismisses Quick Paste immediately. For a transfer inside the foreground window it
+rechecks native keyboard focus after 80 ms. Until WebView focus returns it continues
+to check ownership only while that popup is visible. Hiding or reopening invalidates
+older callbacks. The checks cannot activate or reopen a window. Recheck both input
+drivers and real outside clicks in isolated sessions.
+
+The same candidate could exit 101 on duplicate launch. Tauri 2.13.1 panics when its
+setup hook returns an error. Reserve the original local profile before Tauri startup
+and treat only a sharing violation on the exclusive lock as a duplicate. The Windows
+tests use a separate test process and temporary directory. They cover repeated
+contention, handle release on normal and abrupt exit, invalid paths, denied access
+and skipping profile lookup in isolated mode. Normal launch also checks the database
+and preferences before the event loop. No profile data or OS error text is printed.
+
+The C06 action failure was intermittent. The old bulk confirmation shared its
+accessible name with per-row actions. It now has its own name. Readiness checks
+may reacquire a stale control before dispatch. Each action is sent once. A known
+provider disappearance during dispatch is reported and requires independent proof
+of the expected transition, including a clean process exit for each quit. Unexpected
+errors or missing postconditions fail the test.
+
 ## Dependency and privacy review
 
 The first native build failure was a missing MSVC linker. After providing the x64 C++ tools,

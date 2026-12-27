@@ -34,6 +34,7 @@ try {
   Assert-ClipExit
   if ($RunChecks) {
     & "$PSScriptRoot/test_quick.ps1"
+    & "$PSScriptRoot/test_main.ps1"
     & $Python -B scripts/windows/test_package.py
     Assert-ClipExit
     pnpm.cmd check
