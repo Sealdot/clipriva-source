@@ -117,6 +117,14 @@ if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
    popup dismissal. C06 requires three recycled records and an empty active history
    before and after restart. Any failed stage invalidates the run.
 
+   The opted-in driver can activate its own uniquely identified main window. If
+   a normal foreground request is denied, it may move the VM pointer and click
+   that window's title bar once, only after verifying ownership, visibility,
+   the window under the pointer and a native title-bar hit. An ambiguous target
+   fails the run. No activation fallback applies to the Quick Paste window.
+   C07 checks the conflict, focused selector, pending choice, saved binding,
+   return to history and actual shortcut opening. A transient toast cannot pass it.
+
 4. On a disposable Windows 11 session also check the tray open, pause, resume and exit
    actions, key conflict messages, IME composition, brokered owner exclusions, offline
    startup, renderer permissions, repeat launches and shutdown. Check dismissal on

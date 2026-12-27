@@ -101,6 +101,17 @@ provider disappearance during dispatch is reported and requires independent proo
 of the expected transition, including a clean process exit for each quit. Unexpected
 errors or missing postconditions fail the test.
 
+On 1b9ab9c, VM checks after restart observed zero active rows and three recycled
+rows while the selected main window was in the background. The prior combined
+check did not establish UI readiness or data loss. The dedicated driver now
+verifies the unique process-owned main window, activation, current foreground
+and loaded controls separately. It requires a visible empty heading or the same
+text in a visible document range, disabled clear action, zero restore and confirm
+actions, correct read-only counts and persisted settings. It then opens settings
+and verifies a second clean exit. C07 uses persistent pending and saved UI states
+plus the read-only preference and actual shortcut action. Its previous intermittent
+timeout did not identify the failing control. Run both drivers again on each image.
+
 ## Dependency and privacy review
 
 The first native build failure was a missing MSVC linker. After providing the x64 C++ tools,

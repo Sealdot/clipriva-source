@@ -61,4 +61,70 @@ Test-ClipStep $false 1 -Quit
 $exited = $true
 $hrToThrow = 0x80004005
 Test-ClipStep $false 1 -Quit
+
+function Assert-ClipState([bool]$Expected, [bool]$Result) {
+  if ($Result -ne $Expected) { throw "Unexpected decision in case $script:cases" }
+  if ($script:detail -notmatch '^(\w+=(True|False|\d+)\s*)+$') { throw 'Unsafe state output' }
+  $script:cases++
+}
+function Test-ClipMutations($Sample, [scriptblock]$Check) {
+  Assert-ClipState $true (& $Check $Sample)
+  foreach ($key in $Sample.Keys) {
+    $changed = $Sample.Clone()
+    $changed[$key] = if ($Sample[$key] -is [bool]) { !$Sample[$key] } else { $Sample[$key]+1 }
+    Assert-ClipState $false (& $Check $changed)
+  }
+}
+$main = @{windows=1; same=$true; owned=$true; top=$true; visible=$true; active=$true}
+Test-ClipMutations $main { param($s) Test-ClipMainState $s }
+$main.active = $false
+Assert-ClipState $true (Test-ClipMainState $main -BeforeActivation)
+$main.owned = $false
+Assert-ClipState $false (Test-ClipMainState $main -BeforeActivation)
+$empty = @{active=$true; loaded=$true; empty=$true; clearDisabled=$true; restore=0; confirm=0
+  liveZero=$true; recycledThree=$true; enabled=$true; unpaused=$true; rebound=$true}
+Test-ClipMutations $empty { param($s) Test-ClipEmptyState $s }
+# A restarted profile with correct counts and a background window cannot pass.
+$empty.active = $false
+$empty.empty = $false
+Assert-ClipState $false (Test-ClipEmptyState $empty)
+$initial = @{active=$true; enabled=$false; liveZero=$true; rebound=$false; combo=$true}
+Test-ClipMutations ($initial + @{conflict=$true; pending=$false; saved=$false}) {
+  param($s) Test-ClipBindingState $s Conflict
+}
+Test-ClipMutations ($initial + @{pending=$true; saved=$false}) {
+  param($s) Test-ClipBindingState $s Selected
+}
+$initial.rebound = $true
+Test-ClipMutations ($initial + @{pending=$false; saved=$true; conflict=$false}) {
+  param($s) Test-ClipBindingState $s Saved
+}
+$initial.combo = $false
+Test-ClipMutations ($initial + @{history=$true; warning=$false}) {
+  param($s) Test-ClipBindingState $s History
+}
+
+$field = [pscustomobject]@{}
+$field | Add-Member -MemberType ScriptMethod -Name SetFocus -Value { $script:focusCalls++ }
+function Read-ClipCombo {
+  $script:reads++
+  if ($mode -eq 'missing') { return }
+  $id = if ($mode -eq 'replaced' -and $reads -ge 3) { 2 } else { 1 }
+  $focus = ($mode -eq 'already' -or $focusCalls -gt 0) -and $mode -ne 'unfocused'
+  return @{Field=$field; Focused=$focus; Identity=$id}
+}
+function Send-ClipTestKey([string]$Keys) {
+  Assert-ClipForeground
+  if ($Keys -cne '{HOME}{DOWN}{DOWN}{ENTER}') { throw 'Unexpected test input' }
+  $script:keyCalls++
+}
+foreach ($mode in 'normal','already','missing','unfocused','replaced','inactive') {
+  $reads = $focusCalls = $keyCalls = 0
+  $foreground = $mode -ne 'inactive'
+  $expected = $mode -in 'normal','already'
+  try { Select-ClipShortcut; $ok = $true } catch { $ok = $false }
+  if ($ok -ne $expected -or $keyCalls -ne [int]$expected -or $focusCalls -gt 1 -or
+      ($mode -in 'already','inactive','missing' -and $focusCalls)) { throw "Unexpected selector action $mode" }
+  $cases++
+}
 "PASS $cases synthetic main-window action cases"
