@@ -1,0 +1,271 @@
+name: Verify locked Windows package and test both search drivers
+on:
+  push:
+    branches: [codex/verify-windows-075432b]
+permissions:
+  contents: read
+env:
+  CANDIDATE: 075432b21362b9cb33a03a75929a50627b598f79
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Check the exact candidate and bootstrap pinned tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain) -or (Test-Path .env)) { throw 'Unexpected checkout' }
+          git rev-parse HEAD
+          node scripts/check-release-version.mjs
+          if ($LASTEXITCODE) { throw 'Version mismatch' }
+          rustup toolchain install 1.97.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
+          if ($LASTEXITCODE) { throw 'Rust toolchain failed' }
+          rustc -vV
+          if (!(Test-Path (Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'))) {
+            rustup component add rust-docs
+            if ($LASTEXITCODE) { throw 'Rust attribution missing' }
+          }
+          python -c "import sys,zlib; assert sys.version_info >= (3,11); print(sys.version, zlib.ZLIB_RUNTIME_VERSION)"
+          if ($LASTEXITCODE) { throw 'Python version' }
+          $tools = Join-Path $env:RUNNER_TEMP 'pin'
+          New-Item -ItemType Directory $tools | Out-Null
+          Copy-Item tools/ci-pnpm/package*.json $tools
+          npm.cmd ci --prefix $tools --ignore-scripts --registry=https://registry.npmjs.org
+          if ($LASTEXITCODE) { throw 'pnpm bootstrap' }
+          "$tools\node_modules\.bin" >> $env:GITHUB_PATH
+      - name: Verify immutable WebView2 notice inputs before compiling
+        shell: python
+        run: |
+          import hashlib, os, subprocess, sys, tempfile, time
+          from pathlib import Path
+          sys.dont_write_bytecode = True
+          sys.path.insert(0, 'scripts/windows')
+          import package
+          rev = 'edc2caf886175ccaebe86078c9cfe1ae2a187328'
+          digest = '0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73'
+          sdk = '56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db'
+          if package.BINDINGS != f'https://raw.githubusercontent.com/wravery/webview2-rs/{rev}/LICENSE':
+              raise SystemExit('Unexpected bindings notice URL')
+          cache = Path(os.environ['RUNNER_TEMP']) / 'candidate' / 'build-cache'
+          cache.mkdir(parents=True, exist_ok=False)
+          # Read exactly the same committed LICENSE blob through Git, without a checkout.
+          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as folder:
+              def git(*args):
+                  return subprocess.check_output(['git','-C',folder,*args], timeout=120)
+              git('init', '--quiet')
+              for n in range(3):
+                  try:
+                      git('-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--depth=1',
+                          'https://github.com/wravery/webview2-rs.git', rev)
+                      break
+                  except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
+                      if n == 2:
+                          raise
+                      time.sleep(3 * (n + 1))
+              if git('rev-parse','FETCH_HEAD').decode().strip() != rev:
+                  raise SystemExit('Unexpected bindings commit')
+              data = git('cat-file','blob',rev + ':LICENSE')
+          if hashlib.sha256(data).hexdigest() != digest:
+              raise SystemExit('Unexpected upstream notice digest')
+          (cache / digest).write_bytes(data)
+          package.fetch(cache, package.BINDINGS, digest)
+          package.fetch(cache, package.SDK, sdk)
+          print('Pinned notice and WebView2 SDK hashes verified')
+      - name: Build and test on Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PYTHONUTF8 = '1'
+          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'ct'
+          $dest = Join-Path $env:RUNNER_TEMP 'candidate'
+          ./scripts/windows/build.ps1 -Output $dest -RunChecks
+          if ($LASTEXITCODE) { throw 'Build or verification failed' }
+          if (git status --porcelain --untracked-files=all) { throw 'Dirty checkout' }
+          Copy-Item "$dest\build-cache\dependency-licenses.json" $dest
+          $zip = Get-Item "$dest\*.zip"
+          $expected = (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]
+          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expected) { throw 'ZIP mismatch' }
+          $clean = Join-Path $env:RUNNER_TEMP '解压 复验'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
+          $manifest = Get-Content -LiteralPath ($zip.FullName -replace '\.zip$','.files.sha256')
+          if ((Get-ChildItem $clean -File -Recurse).Count -ne $manifest.Count) { throw 'File count mismatch' }
+          foreach ($line in $manifest) {
+            $hash, $size, $file = $line -split '  ', 3
+            if ($file -notmatch '^[A-Za-z0-9_.-]+$') { throw 'Unexpected file' }
+            $p = Join-Path $clean $file
+            if ((Get-Item $p).Length -ne [long]$size -or (Get-FileHash $p).Hash -ne $hash) { throw 'Manifest mismatch' }
+          }
+          $exe = Join-Path $clean 'ClipRiva.exe'
+          (Get-FileHash $exe).Hash
+          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
+      - name: Retain only the reviewed package inputs for independent QA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: win-x64-review
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/candidate/*.zip
+            ${{ runner.temp }}/candidate/*.sha256
+            ${{ runner.temp }}/candidate/dependency-licenses.json
+  isolated:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-2025]
+        driver: [Unicode, ValuePattern]
+    runs-on: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: win-x64-review
+          path: ${{ runner.temp }}/review
+      - name: Check the disposable guest and install the signed WebView2 runtime if absent
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
+          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain --untracked-files=all)) { throw 'Unexpected source' }
+          $shell = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
+          "Interactive: $([Environment]::UserInteractive); Explorer: $shell"
+          # https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
+          function Get-ClipRuntimeVersion {
+            $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+            foreach ($base in 'HKLM:\SOFTWARE\WOW6432Node','HKCU:\Software') {
+              $pv = (Get-ItemProperty -LiteralPath (Join-Path $base $client) -Name pv -ErrorAction SilentlyContinue).pv
+              if ($pv -and [version]$pv -gt [version]'0.0.0.0') { return $pv }
+            }
+          }
+          $version = Get-ClipRuntimeVersion
+          if (!$version) {
+            'WebView2 runtime missing in clean image'
+            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+            $url = 'https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/63f5c9e2-3ccf-47c3-88cc-36a62477a1c5/MicrosoftEdgeWebview2Setup.exe'
+            curl.exe -fsSL --proto '=https' --proto-redir '=https' --max-time 90 --retry 3 -o $installer $url
+            if ($LASTEXITCODE -or (Get-FileHash $installer).Hash -ne '63e5bf691a7ef836950a28ab98dca63a0572bdadabe15a69588e61cf7f1812a1') { throw 'WebView2 bootstrapper verification failed' }
+            $signature = Get-AuthenticodeSignature -FilePath $installer
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.GetNameInfo('SimpleName', $false) -ne 'Microsoft Corporation') { throw 'Signature verification failed' }
+            $install = Start-Process -FilePath $installer -ArgumentList '/silent','/install' -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "Runtime setup failed ($($install.ExitCode))" }
+            $version = Get-ClipRuntimeVersion
+          }
+          if (!$version) { throw 'WebView2 required' }
+          "Verified WebView2 runtime version: $version"
+      - name: Verify two cold launches from a clean extraction
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
+          $zip = Get-Item "$env:RUNNER_TEMP\review\*.zip"
+          if ((Get-FileHash $zip.FullName).Hash -ne (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]) { throw 'ZIP mismatch' }
+          $clean = Join-Path $env:RUNNER_TEMP '独立 验收'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
+          $exe = Join-Path $clean 'ClipRiva.exe'
+          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
+          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
+          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
+          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
+          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
+      - name: Exercise synthetic input on a disposable VM
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
+          $exe = Join-Path $env:RUNNER_TEMP '独立 验收\ClipRiva.exe'
+          pwsh -NoProfile -STA -File scripts/windows/disposable.ps1 -Exe $exe -DisposableGitHubRunner -QueryDriver '${{ matrix.driver }}'
+          if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Check pinned revisions and install dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test ! -e .env
+          git rev-parse HEAD
+          tools="$RUNNER_TEMP/clipriva-ci-pnpm"
+          mkdir -p "$tools"
+          cp tools/ci-pnpm/package*.json "$tools/"
+          npm ci --prefix "$tools" --ignore-scripts --registry=https://registry.npmjs.org
+          export PATH="$tools/node_modules/.bin:$PATH"
+          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
+          test "$(pnpm --version)" = "11.28.6"
+          rustc -vV
+          pnpm install --frozen-lockfile
+      - name: Shared dependency and application regression checks
+        run: |
+          set -euo pipefail
+          pnpm release:verify
+          cargo build --locked --manifest-path src-tauri/Cargo.toml
+          sh scripts/verify-macos-native-build.sh
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - name: Locked dependency and license review
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/clipriva-source-evidence"
+          mkdir -p "$evidence"
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          test -n "$target"
+          pnpm licenses list --json > "$RUNNER_TEMP/node-licenses.json"
+          for platform in "$target" all-platforms; do
+            flags=(--format-version 1)
+            out="$evidence"
+            if [[ "$platform" == all-platforms ]]; then
+              out="$evidence/all-platforms"
+            else
+              flags+=(--filter-platform "$target")
+            fi
+            cargo metadata --manifest-path src-tauri/Cargo.toml --locked --all-features "${flags[@]}" > "$RUNNER_TEMP/cargo-meta.json"
+            python3 scripts/review-dependency-licenses.py --node-metadata "$RUNNER_TEMP/node-licenses.json" --cargo-metadata "$RUNNER_TEMP/cargo-meta.json" --target "$platform" --commit "$CANDIDATE" --output "$out"
+          done
+      - name: Production Node audit
+        if: ${{ !cancelled() }}
+        run: pnpm audit --prod --registry=https://registry.npmjs.org --json > "$RUNNER_TEMP/node-prod.json"
+      - name: Apply the repository Rust advisory policy
+        if: ${{ !cancelled() }}
+        run: bash scripts/audit-rust.sh
+      - name: Retain portable metadata only
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mac-and-all-targets
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/clipriva-source-evidence/dependency-licenses.json
+            ${{ runner.temp }}/clipriva-source-evidence/all-platforms/dependency-licenses.json
+            ${{ runner.temp }}/clipriva-source-evidence/rust-audit-provenance.txt
