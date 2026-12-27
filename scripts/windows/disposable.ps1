@@ -213,6 +213,24 @@ function Start-ClipPreview {
   Assert-ClipOwner $script:main
   [void][QAClip]::ShowWindow($script:main,5)
 }
+function Test-ClipSecondLaunch {
+  # This is only called on the guarded VM, with capture still disabled.
+  Assert-ClipForeground
+  $second = Start-Process -FilePath $Exe -PassThru -WindowStyle Hidden
+  try {
+    if (!$second.WaitForExit(8000)) { throw 'Second launch timeout' }
+    $script:detail = "duplicateExit=$($second.ExitCode) primaryAlive=$(!$script:child.HasExited)"
+    if ($second.ExitCode -ne 0 -or $script:child.HasExited) { throw 'Unexpected instance state' }
+    Assert-ClipForeground
+    Wait-ClipCondition { $null -ne (Find-ClipControl '启用采集') }
+    if (@(Get-Process -Name ClipRiva).Count -ne 1) { throw 'Unexpected process count' }
+    Write-Output "Instance $script:detail"
+    $script:detail = ''
+  } finally {
+    if (!$second.HasExited) { $second.Kill() }
+    $second.Dispose()
+  }
+}
 function Test-ClipCount([int]$Count) {
   # Do not select or print any history content. Check rows and write-back loops.
   $dbFile = Join-Path $profilePath 'clipriva.sqlite3'
@@ -248,6 +266,9 @@ try {
   Invoke-ClipControl '应用快捷键'
   Wait-ClipCondition { $null -ne (Find-ClipControl '快捷键已生效') }
   Invoke-ClipControl '剪贴历史'
+  $stage = 'second launch before consent'
+  Wait-ClipCondition { $null -ne (Find-ClipControl '启用采集') }
+  Test-ClipSecondLaunch
   $stage = 'consent'
   [Windows.Forms.Clipboard]::SetText('pre-consent fixture')
   Invoke-ClipControl '启用采集'

@@ -53,6 +53,7 @@ objc2-vision = { version = "0.3.2", default-features = false, features = [
 security-framework = "3.7.0"
 
 [target.'cfg(windows)'.dependencies]
+dirs = "7"
 windows-sys = { version = "0.61.2", features = [
   "Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory",
   "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",

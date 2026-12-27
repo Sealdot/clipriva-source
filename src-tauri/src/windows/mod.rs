@@ -1,6 +1,7 @@
 //! Small Windows runtime. The macOS command registry is never installed here.
 mod clipboard;
 mod commands;
+mod instance;
 
 use crate::{
     clipboard::monitor::{Monitor, Port},
@@ -9,13 +10,8 @@ use crate::{
 };
 use clipboard::Native;
 use commands::*;
-use std::{
-    fs::{File, OpenOptions},
-    os::windows::fs::OpenOptionsExt,
-    sync::Mutex,
-    thread,
-    time::Duration,
-};
+use instance::Launch;
+use std::{fs::File, sync::Mutex, thread, time::Duration};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -124,6 +120,28 @@ pub fn run() {
     let isolated =
         std::env::var_os("CLIPRIVA_ISOLATED_SMOKE").as_deref() == Some(std::ffi::OsStr::new("1"));
     let mut context = tauri::generate_context!();
+    let (database, lock) = match instance::claim(isolated, || {
+        // Match Tauri's Windows app_local_data_dir exactly. Never silently
+        // open a different profile if the packaged directory policy changes.
+        let config = context.config();
+        if config.app.app_directories_override.is_some() {
+            return None;
+        }
+        dirs::data_local_dir().map(|base| base.join(&config.identifier))
+    }) {
+        Ok(Launch::Duplicate) => return,
+        Ok(Launch::Primary { database, lock }) => (database, Some(lock)),
+        Ok(Launch::Isolated) => (":memory:".into(), None),
+        Err(_) => std::process::exit(1),
+    };
+    // Tauri treats a setup-hook error as a panic. Fail quietly here without
+    // exposing a profile path, and never turn a database error into success.
+    let Ok(db) = Database::open(&database) else {
+        std::process::exit(1)
+    };
+    let Ok(prefs) = db.capture_preferences() else {
+        std::process::exit(1)
+    };
     if isolated {
         for config in &mut context.config_mut().app.windows {
             config.create = false;
@@ -141,25 +159,11 @@ pub fn run() {
             _ => {}
         })
         .setup(move |app| {
-            let (db, lock, hwnd) = if isolated {
-                (Database::open(std::path::Path::new(":memory:"))?, None, 0)
+            let hwnd = if isolated {
+                0
             } else {
-                let dir = app.path().app_local_data_dir()?;
-                crate::media::ensure_private_directory(&dir)?;
-                let lock = OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(false)
-                    .share_mode(0)
-                    .open(dir.join("instance.lock"))?;
-                let hwnd = app.get_webview_window("main").ok_or("window")?.hwnd()?.0 as usize;
-                (
-                    Database::open(&dir.join("clipriva.sqlite3"))?,
-                    Some(lock),
-                    hwnd,
-                )
+                app.get_webview_window("main").ok_or("window")?.hwnd()?.0 as usize
             };
-            let prefs = db.capture_preferences()?;
             let port = Native(hwnd);
             let mut capture = Monitor::default();
             let mut keys = Keys::default();

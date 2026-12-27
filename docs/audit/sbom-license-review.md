@@ -9,6 +9,9 @@ unsupported or restricted-without-alternative metadata. The downloaded archives 
 all 503 registry checksums, including 78 new or updated entries relative to c0e8b04.
 The JS API 2.13.0 integrity matched the npm registry. The replacement time dependency
 already existed in the lock and offers MIT or Apache-2.0 licensing.
+The Windows instance check now uses the already locked dirs 7.0.0 directly, with the same
+MIT or Apache-2.0 alternatives. Only the root dependency edge changed. There is no new
+registry package, feature or notice requirement from this change.
 The two all-target r-efi entries retain an unrestricted option. The Windows graph includes
 unmodified MPL-2.0 components. The ZIP provides their source locations, license texts and
 separate Microsoft loader attribution. See [the Windows record](../windows/validation.md).

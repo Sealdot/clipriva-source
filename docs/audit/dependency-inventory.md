@@ -78,6 +78,7 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | `objc2-app-kit` | 0.3.2 | macOS AppKit bindings | MIT | Yes, macOS | Low |
 | `objc2-foundation` | 0.3.2 | macOS Foundation bindings | MIT | Yes, macOS | Low |
 | `objc2-vision` | 0.3.2 | Manual local image-text extraction through macOS Vision | Zlib OR Apache-2.0 OR MIT | Yes, macOS | Low; system-framework binding only, no remote model, network route or new permission |
+| `dirs` | 7.0.0 | Resolve the same Windows local profile as Tauri before window creation | MIT OR Apache-2.0 | Yes, Windows only | Low, already locked through Tauri |
 | `rusqlite` | 0.41.1 | SQLite persistence | MIT | Yes | Low |
 | `serde` | 1.0.230 | Serialization | MIT OR Apache-2.0 | Yes | Low |
 | `serde_json` | 1.0.157 | JSON serialization | MIT OR Apache-2.0 | Yes | Low |

@@ -17,7 +17,7 @@ Windows 11 x64 · 应用版本 2.0.0-alpha.1 · 简体中文 · 未签名的便�
 
 - 首次启动先决定是否启用。可先在偏好设置里填写排除的进程名，再到剪贴历史点“启用采集”。
   只有此后新复制的普通文本才会进入历史。关闭窗口会保留托盘，暂停和退出可从托盘操作。
-  再次运行不会打开第二份历史窗口，请通过托盘打开。
+  再次启动时，如果已有实例占用本机数据目录，新进程会安静退出。请通过托盘打开原窗口。
 - 复制两段普通文本，在剪贴历史搜索第一段，或用 Ctrl + Shift + 空格打开快速搜索。
   输入关键词，用 ↑ ↓ 选择，按 Enter 恢复到系统剪贴板，切回目标应用按 Ctrl + V。
   改查、清空或重新打开后，请等新列表出现再选。读取失败时点“重试”，旧记录不会被恢复。
@@ -51,6 +51,7 @@ plain text is collected. Press Ctrl + Shift + Space for Quick Paste, search, sel
 and press Enter to restore it. Wait for new results after changing or clearing a search.
 If a read fails, choose 重试 to retry. Paste manually with Ctrl + V. Use the tray to open, pause
 or quit. Change a conflicting shortcut under 偏好设置. Closing the window keeps the tray active.
+A second launch exits quietly while the profile is locked. Open the running instance from the tray.
 
 Local SQLite history is unencrypted. Pause before copying secrets. Exclusions check the
 clipboard owner, which may be a broker. Unknown owners are skipped when exclusions are set.

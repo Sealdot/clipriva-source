@@ -464,6 +464,7 @@ name = "clipriva"
 version = "2.0.0-alpha.1"
 dependencies = [
  "block2",
+ "dirs 7.0.0",
  "mdns-sd",
  "objc2",
  "objc2-app-kit",
