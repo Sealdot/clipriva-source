@@ -19,7 +19,15 @@ An inaccessible or changing sample, ambiguous zero or loss of a nonzero sequence
 leaves the boundary unknown. An unlocked sequence can change during a write and again
 on close. On subsequent polls skip intermediate values and consume the first stable
 nonzero sample obtained while open as the baseline. A later busy read with a known
-baseline retains that baseline for retry. An explicit restore still writes once.
+baseline retains that baseline for retry.
+
+Only one ClipRiva operation can open the clipboard at a time. During delayed
+rendering a policy update invalidates the outstanding request immediately and
+leaves the original open intact. When the reader closes, an active monitor with
+an unknown boundary tries once to obtain a fresh, stable nonzero sample. If
+busy, it defers to a later poll. It never takes the old request's sequence as
+evidence or replaces a newer baseline. A conflicting restore returns busy
+without writing, recording a use or scheduling a retry.
 
 The worker checks the policy revision and sequence before opening, before requesting
 text, after delayed rendering and before storage. While the clipboard is open, consult

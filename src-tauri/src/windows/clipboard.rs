@@ -1,6 +1,10 @@
 //! All native access is confined to this adapter. No clipboard plugin or key injection.
 use crate::clipboard::monitor::{allowed, Port, Probe, Read};
-use std::{path::Path, ptr};
+use std::{
+    path::Path,
+    ptr,
+    sync::{Mutex, MutexGuard},
+};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HWND},
     System::{
@@ -16,25 +20,58 @@ const MAX_UNITS: usize = 256 * 1024;
 
 pub(super) struct Native(pub usize);
 
-// Construct only here and keep CloseClipboard on the acquiring thread.
-pub(super) struct Open(std::marker::PhantomData<*mut ()>);
-impl Open {
-    fn acquire(hwnd: HWND) -> Option<Self> {
-        // SAFETY: the app holds the window throughout the write, null is valid for reads.
-        if unsafe { OpenClipboard(hwnd) } != 0 {
-            Some(Self(std::marker::PhantomData))
-        } else {
-            None
-        }
+// A delayed owner needs our original open to survive until it supplies the
+// format. Never let a baseline check or restore open and close over that read.
+static ACCESS: Mutex<()> = Mutex::new(());
+
+pub(super) struct Open<T = NativeOpen> {
+    // Fields drop in order. Close on the acquiring thread before unlocking.
+    _handle: T,
+    _lease: MutexGuard<'static, ()>,
+}
+
+impl<T> Open<T> {
+    fn acquire_with(open: impl FnOnce() -> Option<T>) -> Option<Self> {
+        // Never wait under the monitor. A failed sample leaves the baseline
+        // unknown and a contended explicit write reports busy without queuing.
+        let lease = ACCESS.try_lock().ok()?;
+        Some(Self {
+            _handle: open()?,
+            _lease: lease,
+        })
     }
 }
-impl Drop for Open {
+
+pub(super) struct NativeOpen(());
+
+impl Open {
+    fn acquire(hwnd: HWND) -> Option<Self> {
+        Self::acquire_with(|| {
+            // SAFETY: the app holds the window throughout the write, null is valid for reads.
+            if unsafe { OpenClipboard(hwnd) } != 0 {
+                Some(NativeOpen(()))
+            } else {
+                None
+            }
+        })
+    }
+}
+impl Drop for NativeOpen {
     fn drop(&mut self) {
         // SAFETY: constructed only after successful OpenClipboard on this thread.
         unsafe {
             CloseClipboard();
         }
     }
+}
+
+fn request_current<T>(port: &impl Port, probe: &Probe, request: impl FnOnce() -> T) -> Option<T> {
+    if !probe.current(port) {
+        return None;
+    }
+    let result = request();
+    // A delayed renderer can return after a pause or policy change.
+    probe.current(port).then_some(result)
 }
 
 // The owner may be a broker rather than the original application. Never guess
@@ -114,7 +151,7 @@ impl Port for Native {
             return Read::Busy;
         };
         // A delayed sequence increment after CloseClipboard must not recapture our write.
-        if unsafe { GetClipboardOwner() } == self.0 as HWND {
+        if !probe.current(self) || unsafe { GetClipboardOwner() } == self.0 as HWND {
             return Read::Skip;
         }
         if !probe.exclusions.is_empty() {
@@ -125,15 +162,14 @@ impl Port for Native {
         // SAFETY: the clipboard stays open. Bound the slice by the allocation,
         // require a terminator, copy before unlock and never free system-owned data.
         unsafe {
-            if IsClipboardFormatAvailable(UNICODE_TEXT) == 0
-                || unsupported_format()
-                || !probe.current(self)
-            {
+            if IsClipboardFormatAvailable(UNICODE_TEXT) == 0 || unsupported_format() {
                 return Read::Skip;
             }
-            let handle = GetClipboardData(UNICODE_TEXT);
-            // A delayed renderer can return after a pause or policy change.
-            if handle.is_null() || !probe.current(self) {
+            let Some(handle) = request_current(self, probe, || GetClipboardData(UNICODE_TEXT))
+            else {
+                return Read::Skip;
+            };
+            if handle.is_null() {
                 return Read::Skip;
             }
             let units = (GlobalSize(handle) / 2).min(MAX_UNITS + 1);
@@ -179,3 +215,7 @@ impl Port for Native {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "clipboard_tests.rs"]
+mod tests;

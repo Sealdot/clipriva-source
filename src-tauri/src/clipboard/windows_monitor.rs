@@ -84,6 +84,12 @@ impl Monitor {
         self.exclusions.clone_from(&prefs.denied_apps);
     }
 
+    fn recover_baseline(&mut self, port: &impl Port) {
+        // A poll hint or a stale probe may describe an intermediate write.
+        // Only consume a fresh, stable nonzero sample with the clipboard open.
+        self.last = port.baseline().filter(|n| *n != 0);
+    }
+
     pub fn begin(&mut self, port: &impl Port) -> Option<Probe> {
         if !self.active {
             return None;
@@ -97,9 +103,7 @@ impl Monitor {
             return None;
         }
         if self.last.is_none() {
-            // The unlocked sequence may be an intermediate Empty/Set value.
-            // Only consume a completed nonzero sample, never the poll hint.
-            self.last = port.baseline().filter(|n| *n != 0);
+            self.recover_baseline(port);
             return None;
         }
         Some(Probe {
@@ -111,10 +115,16 @@ impl Monitor {
     }
 
     pub fn finish(&mut self, db: &Database, port: &impl Port, probe: Probe, read: Read) -> bool {
-        if !self.active
-            || !Arc::ptr_eq(&self.revision, &probe.current_revision)
-            || !probe.current(port)
-        {
+        if !self.active || !Arc::ptr_eq(&self.revision, &probe.current_revision) {
+            return false;
+        }
+        if self.last.is_none() {
+            // A policy change could not sample during this read. It has now
+            // closed. Discard the result and try once before the next poll.
+            self.recover_baseline(port);
+            return false;
+        }
+        if !probe.current(port) {
             return false;
         }
         let previous = self.notice;

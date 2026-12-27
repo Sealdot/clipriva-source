@@ -6,9 +6,10 @@ Windows builds use src/windows and src-tauri/src/windows with clipboard/windows_
 They reuse shared classification, capture policy, database migrations, search and deletion.
 Only history, recycle, explicit restoration, preferences and local window commands are registered.
 Webviews have event listen/unlisten permissions only. The Win32 adapter owns clipboard and
-optional process-name access. It supplies a thread-bound clipboard guard. The shared
-Windows monitor logic uses that guard for content-free sequence sampling, including
-nonzero values. It distinguishes verified empty, known nonzero and unknown states.
+optional process-name access. A nonblocking process-wide lock covers each native open
+through its matching close on the same thread. Baseline checks, reads and explicit
+writes all use this guard. The Windows monitor samples the sequence without
+requesting text. It distinguishes verified empty, known nonzero and unknown states.
 The native reader checks the current policy revision without holding the monitor
 mutex during delayed rendering. These checks add no command, permission or stored field.
 The Windows startup guard owns the profile lock. Startup reads from both WebViews

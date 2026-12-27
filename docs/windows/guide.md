@@ -28,6 +28,8 @@ Windows 11 x64 · 应用版本 2.0.0-alpha.1 · 简体中文 · 未签名的便�
   启用时能确认剪贴板为空，第一次新复制即可采集。启动、启用、恢复或更改排除规则时，
   若剪贴板正被占用、无法确认初始状态，或之后丢失序号，应用会跳过首次能确认写入完成的值。
   如果新内容未出现，请再复制一次。正常采集期间短暂占用会在后续轮询时重试。
+  如果来源应用还在准备文本，暂停采集或更改排除规则会立即生效。旧请求返回的文本会被丢弃。
+  手动恢复时若提示剪贴板正被占用，请稍后重新操作。程序不会排队写入。
   普通文本会归一化换行和重复的横向空白。连续相同内容会合并，快速搜索最多列 20 条。
   历史每页 50 条。列表只预览前 8,192 个字符，恢复使用完整记录。
 - 单条移除或“清空历史”会移入回收站，可还原。回收站列出最近 500 条，最多保留 7 天。
@@ -61,7 +63,9 @@ A second launch exits quietly while the profile is locked. Open the running inst
 A verified empty clipboard allows the first new copy. If the clipboard is busy or its
 state is uncertain at startup, opt-in, resume or an exclusion change, the app skips the
 first completed value it can verify. Copy again if needed. During normal capture, a busy
-read is retried on a subsequent poll.
+read is retried on a subsequent poll. Pausing or changing exclusions while a source
+is preparing text discards the pending result. If a restore reports a busy clipboard,
+try again later. ClipRiva never queues a delayed restore.
 
 Local SQLite history is unencrypted. Pause before copying secrets. Exclusions check the
 clipboard owner, which may be a broker. Unknown owners are skipped when exclusions are set.

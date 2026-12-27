@@ -161,6 +161,31 @@ error fails the run even if the provider subsequently disconnects. Repeat the
 full restart, foreground, empty history, recycle count, preferences and clean
 exit checks on both hosted images with both query drivers.
 
+## Delayed clipboard owners
+
+Hosted checks of 79d2400 on Server 2025 x64 and Windows 11 ARM64 running the
+x64 build found a difference while a synthetic owner handled WM_RENDERFORMAT.
+Pausing alone allowed the first SetClipboardData to succeed. Resuming before
+delivery or saving exclusions could produce error 1418 and require another
+render. Those observations did not establish data loss or disclosure.
+
+The Windows adapter tests use channels and in-memory SQLite. They model an
+overlapping open whose close ends the original request. Before serialization,
+pause alone passed and the resume, both exclusion and manual restore cases
+needed two renders. Also check close ordering, failed open, a newer baseline
+before the old result arrives and contention immediately after delivery.
+Require a fresh sample before the next poll when available and keep an
+unconfirmed boundary conservative.
+
+Repeat on disposable VMs with synthetic text only. Hold the owner callback
+until the requested policy is saved. Exercise pause alone, pause then resume,
+and both matching and unrelated exclusions. Require the first delivery to
+succeed, the second consumer to see the format with one render in total and
+no old row or occurrence. The next allowed copy must yield one row and one
+occurrence with zero uses and no stored source. Check that a competing manual
+restore reports busy and only a later explicit retry writes once. The model
+does not establish native callback behavior.
+
 ## Dependency and privacy review
 
 The first native build failure was a missing MSVC linker. After providing the x64 C++ tools,

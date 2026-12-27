@@ -14,6 +14,9 @@ All notable changes to ClipRiva are documented in this file. The format follows
 - Capture the first new copy after verifying an empty Windows clipboard at sequence zero.
   Ignore writes still open across opt-in, startup, resume or exclusion changes. When
   uncertain, skip the first stable nonzero sample obtained with the clipboard open.
+- Keep a delayed Windows clipboard read open while the source supplies text.
+  Policy changes take effect immediately and discard the old result. A competing
+  manual restore reports a busy clipboard and requires a new user action.
 - Wait for Windows runtime registration before the first history and settings reads.
   Distinguish load failures from empty history and keep native error details private.
 - Clear stale results and selection immediately on refresh, navigation or search changes.
