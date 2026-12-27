@@ -70,7 +70,7 @@ jobs:
           }
           if (!$version) { throw 'WebView2 required' }
           "Verified WebView2 runtime version: $version"
-      - name: Observe only synthetic outcomes in an unshared interactive guest
+      - name: Stage the isolated shell checks in the temporary guest directory
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -297,6 +297,15 @@ jobs:
             $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
             $main.FindAll($desc,$byName).Count
           }
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'shell-guest.ps1'
+          if (Test-Path -LiteralPath $driver) { throw 'Unexpected existing file' }
+          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Observe only synthetic outcomes in an unshared interactive guest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
           function Test-GuestBroker([ValidateSet('denied','allowed')][string]$Policy) {
             # The parent runs in pwsh. A second, known Windows PowerShell process holds a
             # fixed synthetic item. The test checks the actual owner, never the data.
@@ -515,7 +524,8 @@ jobs:
           if ($failed) { throw 'Supplemental checks incomplete' }
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'shell-guest.ps1'
-          [IO.File]::WriteAllText($driver,$scriptBody)
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '10a88c1b154e97e4f167964c27622882386d697e209e39030145ffd313ecb052') { throw 'Unexpected review script' }
           pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode '${{ matrix.mode }}' -ZipDigest '52ce093bf29327fb3b2e20a5fcc3310a79eb1bd8287188cc0e69c673d54d69d7' -ExeDigest '21a338f3bd8de719b6978d09594f0275f86875c7bbc12082a54aa4737ef2bc80'
           if ($LASTEXITCODE) { throw 'Independent shell verification incomplete' }
           if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
