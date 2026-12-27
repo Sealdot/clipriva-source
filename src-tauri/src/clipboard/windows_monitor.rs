@@ -1,13 +1,30 @@
 //! Windows only. Never carry a clipboard value across a policy change.
 use super::policy::{is_denied_source, CapturePreferences};
 use crate::db::Database;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 pub(crate) trait Port {
+    type Guard;
     fn sequence(&self) -> u32;
-    /// Positive evidence of zero formats at sequence zero. Never read a payload.
-    fn confirm_empty_zero(&self) -> bool;
-    fn read(&self, denied: &[String]) -> Read;
-    fn write(&self, text: &str) -> Result<u32, &'static str>;
+    fn try_open(&self) -> Option<Self::Guard>;
+    fn confirmed_empty(&self, guard: &Self::Guard) -> bool;
+
+    /// Try once while exclusively open. Never request a payload. Zero requires
+    /// a verified empty clipboard. An open writer means no sample, even at nonzero.
+    fn baseline(&self) -> Option<u32> {
+        let guard = self.try_open()?;
+        let sequence = self.sequence();
+        if sequence == 0 && !self.confirmed_empty(&guard) {
+            return None;
+        }
+        (self.sequence() == sequence).then_some(sequence)
+    }
+
+    fn read(&self, probe: &Probe) -> Read;
+    fn write(&self, text: &str) -> Result<(), &'static str>;
 }
 
 pub(crate) enum Read {
@@ -22,15 +39,25 @@ pub(crate) struct Monitor {
     active: bool,
     // None is unknown. Only a verified empty clipboard can establish Some(0).
     last: Option<u32>,
-    revision: u64,
+    revision: Arc<AtomicU64>,
     exclusions: Vec<String>,
     pub notice: &'static str,
 }
 
 pub(crate) struct Probe {
+    current_revision: Arc<AtomicU64>,
     revision: u64,
     sequence: u32,
     pub exclusions: Vec<String>,
+}
+
+impl Probe {
+    // The polling thread releases the monitor mutex before native access.
+    // Recheck authorization before reading, then again before persisting.
+    pub fn current(&self, port: &impl Port) -> bool {
+        self.current_revision.load(Ordering::Acquire) == self.revision
+            && port.sequence() == self.sequence
+    }
 }
 
 pub(crate) fn allowed(owner: Option<&str>, denied: &[String]) -> Result<(), Read> {
@@ -45,17 +72,16 @@ pub(crate) fn allowed(owner: Option<&str>, denied: &[String]) -> Result<(), Read
 }
 
 impl Monitor {
+    fn reset_baseline(&mut self, port: &impl Port) {
+        self.revision.fetch_add(1, Ordering::Release);
+        self.last = if self.active { port.baseline() } else { None };
+        self.notice = "";
+    }
+
     pub fn configure(&mut self, prefs: &CapturePreferences, port: &impl Port) {
         self.active = prefs.onboarding_completed && !prefs.capture_paused;
-        self.revision = self.revision.wrapping_add(1);
+        self.reset_baseline(port);
         self.exclusions.clone_from(&prefs.denied_apps);
-        self.last = if self.active {
-            let sequence = port.sequence();
-            (sequence != 0 || port.confirm_empty_zero()).then_some(sequence)
-        } else {
-            None
-        };
-        self.notice = "";
     }
 
     pub fn begin(&mut self, port: &impl Port) -> Option<Probe> {
@@ -66,21 +92,29 @@ impl Monitor {
         if self.last == Some(sequence) {
             return None;
         }
-        // A later loss of access invalidates a nonzero baseline. When unknown,
-        // consume the first reliable sequence without sampling its contents.
-        if sequence == 0 || self.last.is_none() {
-            self.last = (sequence != 0).then_some(sequence);
+        if sequence == 0 {
+            self.last = None;
+            return None;
+        }
+        if self.last.is_none() {
+            // The unlocked sequence may be an intermediate Empty/Set value.
+            // Only consume a completed nonzero sample, never the poll hint.
+            self.last = port.baseline().filter(|n| *n != 0);
             return None;
         }
         Some(Probe {
-            revision: self.revision,
+            current_revision: self.revision.clone(),
+            revision: self.revision.load(Ordering::Acquire),
             sequence,
             exclusions: self.exclusions.clone(),
         })
     }
 
     pub fn finish(&mut self, db: &Database, port: &impl Port, probe: Probe, read: Read) -> bool {
-        if self.revision != probe.revision || port.sequence() != probe.sequence {
+        if !self.active
+            || !Arc::ptr_eq(&self.revision, &probe.current_revision)
+            || !probe.current(port)
+        {
             return false;
         }
         let previous = self.notice;
@@ -118,10 +152,9 @@ impl Monitor {
         ) {
             return Err("unsupported");
         }
-        let sequence = port.write(&item.content)?;
-        self.last = (sequence != 0).then_some(sequence);
-        self.revision = self.revision.wrapping_add(1);
-        self.notice = "";
+        port.write(&item.content)?;
+        // Take the sample after closing. The write may advance the sequence on close.
+        self.reset_baseline(port);
         // The write already succeeded even if recording usage fails.
         let _ = db.record_copy(id);
         Ok(())

@@ -15,6 +15,10 @@ struct Fake {
     format_present: Cell<bool>,
     format_error: bool,
     checks: Cell<u32>,
+    change_on_open: Cell<Option<u32>>,
+    change_after_sequence: Cell<Option<u32>>,
+    opt_out: bool,
+    payloads: Cell<u32>,
     reads: Cell<u32>,
     writes: Cell<u32>,
 }
@@ -26,36 +30,59 @@ impl Fake {
     }
 }
 impl Port for Fake {
+    type Guard = ();
+
     fn sequence(&self) -> u32 {
-        self.seq.get()
+        let n = self.seq.get();
+        if let Some(next) = self.change_after_sequence.take() {
+            self.seq.set(next);
+        }
+        n
     }
-    fn confirm_empty_zero(&self) -> bool {
+    fn try_open(&self) -> Option<()> {
         self.checks.set(self.checks.get() + 1);
-        !self.busy && !self.format_error && !self.format_present.get() && self.sequence() == 0
+        if self.busy {
+            return None;
+        }
+        if let Some(next) = self.change_on_open.take() {
+            self.seq.set(next);
+        }
+        Some(())
     }
-    fn read(&self, denied: &[String]) -> Read {
+    fn confirmed_empty(&self, _guard: &()) -> bool {
+        !self.format_error && !self.format_present.get()
+    }
+    fn read(&self, probe: &Probe) -> Read {
+        if !probe.current(self) {
+            return Read::Skip;
+        }
         self.reads.set(self.reads.get() + 1);
         if self.busy {
             return Read::Busy;
         }
-        if let Err(skip) = allowed(self.owner.as_deref(), denied) {
+        if let Err(skip) = allowed(self.owner.as_deref(), &probe.exclusions) {
             return skip;
         }
+        if self.opt_out {
+            return Read::Skip;
+        }
+        self.payloads.set(self.payloads.get() + 1);
         Read::Text(self.value.borrow().clone())
     }
-    fn write(&self, text: &str) -> Result<u32, &'static str> {
+    fn write(&self, text: &str) -> Result<(), &'static str> {
         if self.busy {
             return Err("busy");
         }
         self.writes.set(self.writes.get() + 1);
         self.copy(text);
-        Ok(self.seq.get())
+        self.seq.set(self.seq.get() + 1); // final change on close
+        Ok(())
     }
 }
 
 fn tick(m: &mut Monitor, db: &Database, port: &Fake) {
     if let Some(p) = m.begin(port) {
-        let read = port.read(&p.exclusions);
+        let read = port.read(&p);
         m.finish(db, port, p, read);
     }
 }
@@ -71,6 +98,232 @@ fn enabled() -> (Database, Monitor, Fake) {
     };
     m.configure(&db.update_capture_preferences(&prefs).unwrap(), &port);
     (db, m, port)
+}
+
+// A writer can advance the sequence on Empty, Set and Close. Keep the fake
+// exclusively owned across a policy boundary or an observation between steps.
+enum Boundary {
+    Enable,
+    Resume,
+    Startup,
+    Exclusions,
+    UnknownZero,
+}
+
+fn exercise_boundary(boundary: Boundary) {
+    let root = std::env::temp_dir().join(format!("边界 测试 {}", Uuid::new_v4()));
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("合成 数据.sqlite3");
+    let db = Database::open(&path).unwrap();
+    let mut prefs = CapturePreferences {
+        onboarding_completed: true,
+        ..Default::default()
+    };
+    let mut port = Fake::default();
+    let mut m = Monitor::default();
+    match boundary {
+        Boundary::Enable => m.configure(&CapturePreferences::default(), &port),
+        Boundary::Resume => {
+            m.configure(&prefs, &port);
+            prefs.capture_paused = true;
+            m.configure(&prefs, &port);
+            prefs.capture_paused = false;
+        }
+        Boundary::Startup => {}
+        Boundary::Exclusions => {
+            prefs.denied_apps.push("examplevault".into());
+            m.configure(&prefs, &port);
+            prefs.denied_apps.clear();
+        }
+        Boundary::UnknownZero => {
+            port.busy = true;
+            m.configure(&prefs, &port);
+            port.busy = false;
+            tick(&mut m, &db, &port);
+        }
+    }
+    let prefs = db.update_capture_preferences(&prefs).unwrap();
+    port.busy = true;
+    port.seq.set(1); // Empty while held
+    if matches!(boundary, Boundary::UnknownZero) {
+        tick(&mut m, &db, &port);
+        tick(&mut m, &db, &port);
+    }
+    port.copy("untrusted transaction"); // Set while held
+    if !matches!(boundary, Boundary::UnknownZero) {
+        m.configure(&prefs, &port);
+    }
+    tick(&mut m, &db, &port);
+    port.seq.set(3); // Close alone, no new data
+    port.busy = false;
+    for _ in 0..6 {
+        tick(&mut m, &db, &port);
+    }
+    let counts = || {
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM clipboard_items), count(*) FROM clipboard_occurrences",
+                [],
+                |r| Ok((r.get::<_, u32>(0)?, r.get::<_, u32>(1)?)),
+            )
+            .unwrap()
+    };
+    let before = (counts(), port.reads.get(), port.writes.get());
+    let skipped_payloads = port.payloads.get();
+    port.copy("next trusted change");
+    for _ in 0..6 {
+        tick(&mut m, &db, &port);
+    }
+    let after = (counts(), port.reads.get(), port.writes.get());
+    drop(db);
+    let reopened = Database::open(&path).unwrap();
+    let rows = reopened.list("", false, 50, 0).unwrap();
+    let matches = reopened.quick_paste_search("next", false, 20, 0).unwrap();
+    let leaked = !reopened
+        .quick_paste_search("untrusted", false, 20, 0)
+        .unwrap()
+        .is_empty();
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(before, ((0, 0), 0, 0));
+    assert_eq!(after, ((1, 1), 1, 0));
+    assert_eq!((skipped_payloads, port.payloads.get()), (0, 1));
+    assert!(!leaked);
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(matches.len(), 1);
+    assert!(matches[0].item.id == row.id);
+    assert!(row.content == "next trusted change");
+    assert_eq!((row.copy_count, row.occurrence_count), (0, 1));
+    assert!(row.source_app.is_none() && row.occurrences[0].source_app.is_none());
+}
+
+#[test]
+fn boundary_held_on_enable() {
+    exercise_boundary(Boundary::Enable);
+}
+
+#[test]
+fn boundary_held_on_resume() {
+    exercise_boundary(Boundary::Resume);
+}
+
+#[test]
+fn boundary_held_on_startup() {
+    exercise_boundary(Boundary::Startup);
+}
+
+#[test]
+fn boundary_held_on_exclusion_change() {
+    exercise_boundary(Boundary::Exclusions);
+}
+
+#[test]
+fn boundary_held_during_unknown_recovery() {
+    exercise_boundary(Boundary::UnknownZero);
+}
+
+#[test]
+fn unknown_uses_open_sample_not_poll_hint() {
+    let (db, mut m, mut port) = enabled();
+    let prefs = db.capture_preferences().unwrap();
+    // A changing sample under the guard cannot establish the boundary.
+    port.change_after_sequence.set(Some(2));
+    m.configure(&prefs, &port);
+    assert!(m.last.is_none());
+    port.busy = true;
+    port.copy("held");
+    tick(&mut m, &db, &port);
+    assert!(m.last.is_none());
+    port.busy = false;
+    // Writer finishes between the unlocked poll and the successful open.
+    port.change_on_open.set(Some(4));
+    tick(&mut m, &db, &port);
+    tick(&mut m, &db, &port);
+    assert_eq!(m.last, Some(4));
+    assert_eq!((port.reads.get(), port.payloads.get()), (0, 0));
+    port.copy("fresh");
+    tick(&mut m, &db, &port);
+    assert_eq!(port.payloads.get(), 1);
+    assert_eq!(db.list("fresh", false, 50, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn known_sample_retries_a_split_write_once() {
+    let (db, mut m, mut port) = enabled();
+    // A previously accessible nonzero baseline remains trustworthy.
+    port.busy = true;
+    port.seq.set(2);
+    tick(&mut m, &db, &port);
+    port.copy("new transaction");
+    tick(&mut m, &db, &port);
+    assert_eq!((port.payloads.get(), port.checks.get()), (0, 1));
+    port.seq.set(4);
+    port.busy = false;
+    for _ in 0..5 {
+        tick(&mut m, &db, &port);
+    }
+    let rows = db.list("", false, 50, 0).unwrap();
+    assert_eq!((rows.len(), rows[0].occurrence_count), (1, 1));
+    assert_eq!((port.payloads.get(), port.checks.get()), (1, 1));
+    assert_eq!(m.notice, "");
+    port.opt_out = true;
+    port.copy("private format");
+    tick(&mut m, &db, &port);
+    assert_eq!(port.payloads.get(), 1);
+    assert_eq!(db.list("", false, 50, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn stale_probes_cannot_begin_a_payload_read() {
+    let (db, mut m, port) = enabled();
+    let mut prefs = db.capture_preferences().unwrap();
+    port.copy("queued while enabled");
+    let paused = m.begin(&port).unwrap();
+    prefs.capture_paused = true;
+    m.configure(&prefs, &port);
+    assert!(matches!(port.read(&paused), Read::Skip));
+    tick(&mut m, &db, &port);
+    assert_eq!(port.checks.get(), 1);
+    prefs.capture_paused = false;
+    m.configure(&prefs, &port);
+    assert!(matches!(port.read(&paused), Read::Skip));
+    port.copy("before new exclusions");
+    let excluded = m.begin(&port).unwrap();
+    prefs.denied_apps.push("examplevault".into());
+    m.configure(&prefs, &port);
+    assert!(matches!(port.read(&excluded), Read::Skip));
+    assert!(!m.finish(&db, &port, excluded, Read::Text("late result".into())));
+    assert_eq!((port.reads.get(), port.payloads.get()), (0, 0));
+    assert!(db.list("", false, 50, 0).unwrap().is_empty());
+}
+
+#[test]
+fn restore_samples_after_close_and_cancels_reads() {
+    let (db, mut m, port) = enabled();
+    port.copy("restore me");
+    tick(&mut m, &db, &port);
+    let id = db.list("", false, 50, 0).unwrap()[0].id.clone();
+    port.copy("pending change");
+    let queued = m.begin(&port).unwrap();
+    m.restore(&db, &port, &id).unwrap();
+    assert!(matches!(port.read(&queued), Read::Skip));
+    assert_eq!(m.last, Some(port.sequence()));
+    for _ in 0..5 {
+        tick(&mut m, &db, &port);
+    }
+    assert_eq!((port.payloads.get(), port.writes.get()), (1, 1));
+    let item = db.get_by_id(&id).unwrap();
+    assert_eq!((item.occurrence_count, item.copy_count), (1, 1));
+    let mut prefs = db.capture_preferences().unwrap();
+    prefs.capture_paused = true;
+    m.configure(&prefs, &port);
+    let checks = port.checks.get();
+    m.restore(&db, &port, &id).unwrap();
+    tick(&mut m, &db, &port);
+    assert_eq!(port.checks.get(), checks);
+    assert_eq!((port.payloads.get(), port.writes.get()), (1, 2));
 }
 
 #[test]
@@ -113,7 +366,8 @@ fn unknown_zero_skips_first_reliable_sequence() {
         port.copy("untrusted baseline");
         tick(&mut m, &db, &port);
         tick(&mut m, &db, &port);
-        assert_eq!((port.checks.get(), port.reads.get()), (1, 0));
+        // One failed setup attempt and one successful nonzero rebaseline.
+        assert_eq!((port.checks.get(), port.reads.get()), (2, 0));
         port.copy("after baseline");
         tick(&mut m, &db, &port);
         assert_eq!(port.reads.get(), 1);
@@ -139,7 +393,7 @@ fn pause_invalidates_empty_and_old_probes() {
     m.configure(&prefs, &port);
     port.copy("in flight");
     let ticket = m.begin(&port).unwrap();
-    let payload = port.read(&[]);
+    let payload = port.read(&ticket);
     prefs.capture_paused = true;
     port.seq.set(0);
     m.configure(&prefs, &port);
@@ -234,7 +488,7 @@ fn c02_consent_pause_resume_and_discard_in_flight() {
     assert_eq!(port.reads.get(), 0);
     port.copy("pending");
     let ticket = m.begin(&port).unwrap();
-    let pending = port.read(&[]);
+    let pending = port.read(&ticket);
     prefs.capture_paused = true;
     m.configure(&prefs, &port);
     m.finish(&db, &port, ticket, pending);

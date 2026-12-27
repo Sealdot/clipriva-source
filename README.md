@@ -9,6 +9,8 @@ preview. Enable capture explicitly, copy new plain text, open Quick Paste with *
 search and press Enter to restore the selection. Paste manually with Ctrl + V. Local SQLite
 history is unencrypted. Pause before copying secrets. Windows has no rich media, automated paste,
 OCR, Local Link, accounts, automation CLI or launch at login.
+If the clipboard is busy when capture starts or resumes, the first completed value
+the app can verify is skipped for privacy. Copy again if needed.
 See [build and testing](docs/windows/build.md) and [known limitations](docs/windows/validation.md).
 Only use an independently verified Windows ZIP from this project's [Releases](https://github.com/Sealdot/clipriva-source/releases).
 
