@@ -1,4 +1,4 @@
-name: Compare outside clicks with and without quick search and verify the exact Explorer tray icon
+name: Observe outside dismissal with an independent standard form and recheck Explorer hit targets
 on:
   push:
     branches: [codex/verify-windows-cbf5db7]
@@ -12,7 +12,7 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  icon-guest:
+  registered-icon:
     strategy:
       fail-fast: false
       matrix:
@@ -122,6 +122,7 @@ jobs:
             [StructLayout(LayoutKind.Explicit, Size=40)]
             struct Input { [FieldOffset(0)] public uint type; [FieldOffset(20)] public uint mouseFlags; }
             [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+            public static bool IsShellHit(uint explorer,int x,int y) => Owns(WindowFromPoint(new Pt{x=x,y=y}),explorer);
             public static bool PositionOverIcon(uint pid,uint explorer,int x,int y,bool move) {
               var registered=TrayCenter(pid);
               return InputMatch()==1 && registered!=null && registered[0]==x && registered[1]==y &&
@@ -266,9 +267,6 @@ jobs:
           }
           function Invoke-GuestMain([string]$Label) {
             Wait-GuestCheck { $null -ne (Find-GuestMain $Label) }
-            (Find-GuestMain $Label).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-            Start-Sleep -Milliseconds 550
-          }
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
@@ -278,6 +276,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $scriptBody = @'
+            (Find-GuestMain $Label).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 550
+          }
           function Find-GuestMenu([string]$Label) {
             foreach ($popup in $root.FindAll($top,$any)) {
               if ($popup.Current.ProcessId -ne $script:app.Id -or $popup.Current.IsOffscreen) { continue }
@@ -342,7 +343,11 @@ jobs:
             }
             $node=[Windows.Automation.AutomationElement]::FromPoint($Point)
             for ($k=0;$node -and $k -lt 5;$k++) {
-              if ($node.Current.ProcessId -ne $Target.Current.ProcessId) { return $false }
+              $s=$node.Current.ProcessId -eq $Target.Current.ProcessId
+              $b=$node.Current.ControlType -eq [Windows.Automation.ControlType]::Button
+              $n=$node.Current.Name -ceq 'ClipRiva · 本地剪贴板'
+              Write-Host "QA icon ancestor level=$k sameShell=$s button=$b tip=$n"
+              if (!$s) { return $false }
               if ([Windows.Automation.Automation]::Compare($Target,$node)) { return $true }
               $node=[Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)
             }
@@ -357,10 +362,17 @@ jobs:
             $matches=Confirm-ExplorerHit $target $pt
             $inside=$target.Current.BoundingRectangle.Contains($pt)
             Write-Host "QA icon boundsContainCenter=$inside exactAccessibleHit=$matches"
-            if (!$matches) { throw 'No validated tray hit' }
+            $owner=[GuestCheck]::IsShellHit($target.Current.ProcessId,$xy[0],$xy[1])
+            $point=[Windows.Point]::new()
+            $clickable=$target.TryGetClickablePoint([ref]$point)
+            $accessible=$clickable -and (Confirm-ExplorerHit $target $point)
+            Write-Host "QA native hit shell=$owner clickable=$clickable clickableHit=$accessible"
+            if (!$owner -or !$inside -or $target.Current.Name -cne 'ClipRiva · 本地剪贴板' -or !$target.Current.IsEnabled -or $target.Current.IsOffscreen) { throw 'Inconsistent shell owner' }
             $explorer=$target.Current.ProcessId
             if (![GuestCheck]::PositionOverIcon($app.Id,$explorer,$xy[0],$xy[1],$true)) { throw 'Changed tray position' }
-            Start-Sleep -Milliseconds 65
+            Start-Sleep -Milliseconds 75
+            if (!(Confirm-ExplorerHit $target $pt)) { throw 'No live accessible hit under the guest pointer' }
+            Start-Sleep -Milliseconds 30
             $script:trayStage='verify icon identity again'
             $again=Read-ShellIcon
             if (!$again -or ![Windows.Automation.Automation]::Compare($target,$again) -or
@@ -483,6 +495,14 @@ jobs:
                 if ($area.Current.ProcessId -eq $app.Id) {
                   $nodes = $area.FindAll($desc,$any)
                   $title = $area.Current.Name -ceq 'ClipRiva'
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Verify dedicated guest scenarios
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
                   $consent = @($nodes | Where-Object { $_.Current.Name -ceq '启用采集' }).Count
                   $settings = @($nodes | Where-Object { $_.Current.Name -ceq '偏好设置' }).Count
                   $menu = @($nodes | Where-Object { $_.Current.ControlType -eq [Windows.Automation.ControlType]::MenuItem }).Count
@@ -493,14 +513,6 @@ jobs:
                   $icons = @($nodes | Where-Object { $_.Current.Name -like '*ClipRiva*' })
                   $exact = @($icons | Where-Object { $_.Current.Name -ceq 'ClipRiva · 本地剪贴板' }).Count
                   $tips = @($icons | Where-Object { $_.Current.Name -like '*本地剪贴板*' }).Count
-          '@
-          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
-          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Verify dedicated guest scenarios
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptBody = @'
                   $live = @($icons | Where-Object { !$_.Current.IsOffscreen -and $_.Current.IsEnabled }).Count
                   $shell = $area.Current.ClassName
                   Write-Host "Guest tray class=$shell nodes=$($nodes.Count) matching=$($icons.Count) exact=$exact tips=$tips live=$live"
@@ -517,11 +529,11 @@ jobs:
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '77986697a24af25868b5cb9a797f30a95e7fb4e7a03c51826da0e203d96cf88c') { throw 'Unexpected guest script' }
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '256816564c461cf2b2e84954f0c588aa8b829c40e067897eec19aedd303e5606') { throw 'Unexpected guest script' }
           pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -ZipDigest '851760ef5fbdc8f83982656a9651fdae617d9192be27efbe019186b9b13280ce' -ExeDigest '3aed70d85aca443107dc00d4ddfb2bd31de2634f3c0868668bb7f27f75211a7a'
           if ($LASTEXITCODE) { throw 'Independent guest verification incomplete' }
           if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
-  compare-guest:
+  standard-form:
     strategy:
       fail-fast: false
       matrix:
@@ -991,25 +1003,31 @@ jobs:
           `$form.Location=[Drawing.Point]::new(10,10)
           `$form.Size=[Drawing.Size]::new(300,130)
           `$form.TopMost=`$true
-          `$form.ShowInTaskbar=`$false
-          `$inputBox=[Windows.Forms.TextBox]::new()
+          `$form.ShowInTaskbar=`$true
+          `$form.MinimizeBox=`$false
+          `$form.MaximizeBox=`$false
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Verify dedicated guest scenarios
+      - name: Stage guest assertions 3
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $scriptBody = @'
+          `$form.FormBorderStyle=[Windows.Forms.FormBorderStyle]::FixedSingle
+          `$inputBox=[Windows.Forms.TextBox]::new()
           `$inputBox.AccessibleName='Empty guest field'
           `$inputBox.Bounds=[Drawing.Rectangle]::new(20,26,185,24)
           `$form.Controls.Add(`$inputBox)
           [Windows.Forms.Application]::Run(`$form)
           "@
             [IO.File]::WriteAllText($file,$formScript)
-            $script:other=Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -WindowStyle Hidden -PassThru -ArgumentList @(
-              '-NoLogo','-NoProfile','-NonInteractive','-STA','-File',('"'+$file+'"')
-            )
+            $blankInfo=[Diagnostics.ProcessStartInfo]::new()
+            $blankInfo.FileName=[Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+            $blankInfo.CreateNoWindow=$true
+            $blankInfo.UseShellExecute=$false
+            foreach ($a in @('-NoLogo','-NoProfile','-NonInteractive','-STA','-File',$file)) { $blankInfo.ArgumentList.Add($a) }
+            $script:other=[Diagnostics.Process]::Start($blankInfo)
             if ($other.HasExited -or $other.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Unexpected guest process' }
             $script:blank=[IntPtr]::Zero
             Wait-GuestCheck {
@@ -1192,7 +1210,10 @@ jobs:
             $last='initial'
             $samples=0
             while ($timer.ElapsedMilliseconds -lt 3250) {
-              if ($app.HasExited -or $other.HasExited -or ![QAClip]::Fixture($blank,$other.Id)) { throw 'Missing either window' }
+              if ($app.HasExited -or $other.HasExited -or ![QAClip]::Fixture($blank,$other.Id)) {
+                Write-Host "QA stopped appExit=$($app.HasExited) otherExit=$($other.HasExited) blankVisible=$([QAClip]::Visible($blank)) sameProcess=$([GuestCheck]::Owns($blank,$other.Id)) mainForeground=$([QAClip]::Active($hwnd,$app.Id))"
+                throw 'Missing either window'
+              }
               $fg=[GuestCheck]::GetForegroundWindow()
               $now=if ($fg -eq $blank) { 'blank' } elseif ($fg -eq $hwnd) { 'main' } elseif ($fg -eq $popup) { 'quick' } else { 'other' }
               $hidden=![GuestCheck]::IsWindowVisible($popup)
@@ -1231,12 +1252,20 @@ jobs:
             if ($Scenario -eq 'lock') { Unregister-Event -SourceIdentifier GuestSession -ErrorAction SilentlyContinue }
             if ($other -and !$other.HasExited) { $other.Kill() }
             $fixture.Dispose()
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Verify dedicated guest scenarios
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
             if ($app -and !$app.HasExited) { $app.Kill() }
           }
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne 'de815a2d4c5571c7fa9363c0154010848eaa57d006b0e99901c8ce958c288bd9') { throw 'Unexpected guest script' }
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne 'add0dfdbb9e4996b901577a248e64ef378481d2d08ea44ba0ec40282202beb14') { throw 'Unexpected guest script' }
           pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -Scenario outside -StartWindow '${{ matrix.start }}' -ZipDigest '851760ef5fbdc8f83982656a9651fdae617d9192be27efbe019186b9b13280ce' -ExeDigest '3aed70d85aca443107dc00d4ddfb2bd31de2634f3c0868668bb7f27f75211a7a'
           if ($LASTEXITCODE) { throw 'Independent guest verification incomplete' }
           if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
