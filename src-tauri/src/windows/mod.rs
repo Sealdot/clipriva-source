@@ -127,7 +127,7 @@ fn poll(app: AppHandle) {
         };
         drop(monitor);
         // Delayed clipboard rendering must never hold up pause, search or the UI.
-        let read = state.port.read(&probe.exclusions);
+        let read = state.port.read(&probe);
         let Ok(mut monitor) = state.capture.lock() else {
             return;
         };

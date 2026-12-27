@@ -8,6 +8,8 @@
 按 **Ctrl + Shift + 空格** 搜索，回车恢复选中内容，再手动按 Ctrl + V 粘贴。历史保存在本机未加密的
 SQLite 数据库中，复制机密内容前请暂停。Windows 暂不支持图片、富文本、文件、模拟直接粘贴、OCR、
 Local Link、账号、自动化 CLI 或开机启动。
+启用或恢复采集时若剪贴板正被占用，为避免补录旧内容，应用会跳过首次能确认写入完成的值。
+若新内容未出现，请再复制一次。
 
 预览版未签名。请仅使用本项目[发布页](https://github.com/Sealdot/clipriva-source/releases)中经过复核的
 Windows ZIP。另见[构建说明](docs/windows/build.md)和[验收范围与限制](docs/windows/validation.md)。

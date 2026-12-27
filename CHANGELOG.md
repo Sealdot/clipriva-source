@@ -12,7 +12,8 @@ All notable changes to ClipRiva are documented in this file. The format follows
   key conflict recovery, Quick Paste clipboard restoration and recycle-bin controls.
 - Separate the Windows native command surface, webview permissions and local profile from macOS.
 - Capture the first new copy after verifying an empty Windows clipboard at sequence zero.
-  Skip the first nonzero observation when the initial clipboard state is uncertain.
+  Ignore writes still open across opt-in, startup, resume or exclusion changes. When
+  uncertain, skip the first stable nonzero sample obtained with the clipboard open.
 - Wait for Windows runtime registration before the first history and settings reads.
   Distinguish load failures from empty history and keep native error details private.
 - Clear stale results and selection immediately on refresh, navigation or search changes.

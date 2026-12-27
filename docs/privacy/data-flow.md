@@ -9,14 +9,23 @@ It checks again while the popup is visible, even if no WebView blur arrives. An 
 or foreign foreground dismisses the popup. Checks stop on dismissal. Window handles and
 focus state are transient and never cross the WebView boundary.
 
-Consent and pause state in local preferences gate a sequence-number baseline. For an initial
-zero, open the clipboard and check for a first format without reading any data. Accept zero
-only if enumeration ends without error and the sequence is still zero while open. Access
-failure, a present format or a later loss of a nonzero sequence leaves the baseline unknown.
-In that case skip the first nonzero observation. No baseline operation changes the clipboard.
-A background poll checks for changes. Under an open clipboard, consult optional owner exclusions before
-reading text. Skip unknown owners when configured, non-text offers and recognized opt-outs.
-Reject stale revisions after pause, resume or restore. Run the shared sensitive policy before
+Only active capture establishes a baseline at startup, consent, resume, exclusion edits
+and after a requested restoration closes. Try to open once and sample the sequence
+twice while holding the clipboard. At zero, also require that enumeration finds no
+formats and returns no error. A confirmed empty start permits the next new copy.
+Baseline checks never request content, change the clipboard or wait for a writer.
+
+An inaccessible or changing sample, ambiguous zero or loss of a nonzero sequence
+leaves the boundary unknown. An unlocked sequence can change during a write and again
+on close. On subsequent polls skip intermediate values and consume the first stable
+nonzero sample obtained while open as the baseline. A later busy read with a known
+baseline retains that baseline for retry. An explicit restore still writes once.
+
+The worker checks the policy revision and sequence before opening, before requesting
+text, after delayed rendering and before storage. While the clipboard is open, consult
+optional owner exclusions before reading text. Skip unknown owners when configured,
+non-text offers and recognized opt-outs. Reject stale revisions after pause, resume,
+exclusion edits or restore. Run the shared sensitive policy before
 normalization, hash, index, history and occurrence writes. Only reason/time can accompany a
 rejected sensitive capture. Keep owner names out of records. Read results through eight native
 commands and content-free refresh events. During startup, state and search wait for

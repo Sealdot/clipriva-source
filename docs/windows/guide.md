@@ -25,8 +25,9 @@ Windows 11 x64 · 应用版本 2.0.0-alpha.1 · 简体中文 · 未签名的便�
   浮窗会收起。需要时可从托盘重新打开。
   不会自动向其他窗口发送按键。若快捷键不可用，从托盘进入搜索，或在偏好设置更改组合。
 - 暂停后再恢复不会补录期间的内容。重启沿用选择，跳过启动时已有内容。
-  启用时若能确认剪贴板为空，第一次新复制即可采集。若初始序号为零且无法确认空白，
-  或采集中丢失序号，应用会跳过首次读到的非零序号。此时可能需要再复制一次。
+  启用时能确认剪贴板为空，第一次新复制即可采集。启动、启用、恢复或更改排除规则时，
+  若剪贴板正被占用、无法确认初始状态，或之后丢失序号，应用会跳过首次能确认写入完成的值。
+  如果新内容未出现，请再复制一次。正常采集期间短暂占用会在后续轮询时重试。
   普通文本会归一化换行和重复的横向空白。连续相同内容会合并，快速搜索最多列 20 条。
   历史每页 50 条。列表只预览前 8,192 个字符，恢复使用完整记录。
 - 单条移除或“清空历史”会移入回收站，可还原。回收站列出最近 500 条，最多保留 7 天。
@@ -56,6 +57,11 @@ and press Enter to restore it. Wait for new results after changing or clearing a
 If a read fails, choose 重试 to retry. Paste manually with Ctrl + V. Use the tray to open, pause
 or quit. Change a conflicting shortcut under 偏好设置. Closing the window keeps the tray active.
 A second launch exits quietly while the profile is locked. Open the running instance from the tray.
+
+A verified empty clipboard allows the first new copy. If the clipboard is busy or its
+state is uncertain at startup, opt-in, resume or an exclusion change, the app skips the
+first completed value it can verify. Copy again if needed. During normal capture, a busy
+read is retried on a subsequent poll.
 
 Local SQLite history is unencrypted. Pause before copying secrets. Exclusions check the
 clipboard owner, which may be a broker. Unknown owners are skipped when exclusions are set.

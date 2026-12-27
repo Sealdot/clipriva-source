@@ -126,6 +126,24 @@ The fake port reproduces the dropped first change. Recheck a fresh empty VM,
 an unavailable clipboard and a prefilled VM separately. Do not write anything
 to manufacture a zero sequence. See the [baseline rules](../privacy/data-flow.md).
 
+On cbf5db7 the fresh empty and prefilled cases passed in hosted testing. A
+separate comparison held an earlier write open across opt-in or resume. Closing
+alone advanced the sequence and caused one unwanted row and one occurrence in
+all four runs on Server 2025 x64 and Windows 11 ARM64 running the x64 build.
+With an unknown zero baseline, a poll between Empty and Set could also consume
+an intermediate sequence and expose the first completed value.
+
+Five fake-writer regressions reproduced the issue before the fix. They use
+temporary SQLite files for enable, resume, startup, exclusion changes and
+recovery from an unavailable zero. Require zero read attempts, rows and
+occurrences for the skipped transaction. After one more copy and repeated
+polls require one row, one occurrence, zero uses and no stored source. Reopen
+the database and verify normal and quick search. Additional cases cover a
+changing sample, completion between poll and open, ordinary contention with
+an established baseline, stale requests, privacy filters and restoration.
+Repeat the held-writer cases and both controls on fresh isolated VMs. The
+synthetic tests cannot certify native writer timing.
+
 One Server 2022 run stopped during the first history check on restart. Later
 comparisons passed. The reported line alone cannot distinguish a visible page
 error from a provider exception or establish data loss. In Tauri 2.13.1 setup

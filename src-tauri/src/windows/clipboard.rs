@@ -1,5 +1,5 @@
 //! All native access is confined to this adapter. No clipboard plugin or key injection.
-use crate::clipboard::monitor::{allowed, Port, Read};
+use crate::clipboard::monitor::{allowed, Port, Probe, Read};
 use std::{path::Path, ptr};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HWND},
@@ -16,12 +16,13 @@ const MAX_UNITS: usize = 256 * 1024;
 
 pub(super) struct Native(pub usize);
 
-struct Open;
+// Construct only here and keep CloseClipboard on the acquiring thread.
+pub(super) struct Open(std::marker::PhantomData<*mut ()>);
 impl Open {
     fn acquire(hwnd: HWND) -> Option<Self> {
         // SAFETY: the app holds the window throughout the write, null is valid for reads.
         if unsafe { OpenClipboard(hwnd) } != 0 {
-            Some(Self)
+            Some(Self(std::marker::PhantomData))
         } else {
             None
         }
@@ -86,44 +87,53 @@ fn unsupported_format() -> bool {
 }
 
 impl Port for Native {
+    type Guard = Open;
+
     fn sequence(&self) -> u32 {
         unsafe { GetClipboardSequenceNumber() }
     }
 
-    fn confirm_empty_zero(&self) -> bool {
-        let Some(_guard) = Open::acquire(ptr::null_mut()) else {
-            return false;
-        };
-        // SAFETY: keep the clipboard open through the sequence recheck. Zero
-        // means end of enumeration only with ERROR_SUCCESS. Even one delayed
-        // format disqualifies the baseline, without requesting its contents.
+    fn try_open(&self) -> Option<Open> {
+        Open::acquire(ptr::null_mut())
+    }
+
+    fn confirmed_empty(&self, _guard: &Open) -> bool {
+        // SAFETY: the clipboard is open. End of enumeration requires
+        // ERROR_SUCCESS. Even one delayed format disqualifies zero.
         unsafe {
             SetLastError(ERROR_SUCCESS);
-            EnumClipboardFormats(0) == 0 && GetLastError() == ERROR_SUCCESS && self.sequence() == 0
+            EnumClipboardFormats(0) == 0 && GetLastError() == ERROR_SUCCESS
         }
     }
 
-    fn read(&self, denied: &[String]) -> Read {
-        let Some(_guard) = Open::acquire(ptr::null_mut()) else {
+    fn read(&self, probe: &Probe) -> Read {
+        if !probe.current(self) {
+            return Read::Skip;
+        }
+        let Some(_guard) = self.try_open() else {
             return Read::Busy;
         };
         // A delayed sequence increment after CloseClipboard must not recapture our write.
         if unsafe { GetClipboardOwner() } == self.0 as HWND {
             return Read::Skip;
         }
-        if !denied.is_empty() {
-            if let Err(skip) = allowed(owner_name().as_deref(), denied) {
+        if !probe.exclusions.is_empty() {
+            if let Err(skip) = allowed(owner_name().as_deref(), &probe.exclusions) {
                 return skip;
             }
         }
         // SAFETY: the clipboard stays open. Bound the slice by the allocation,
         // require a terminator, copy before unlock and never free system-owned data.
         unsafe {
-            if IsClipboardFormatAvailable(UNICODE_TEXT) == 0 || unsupported_format() {
+            if IsClipboardFormatAvailable(UNICODE_TEXT) == 0
+                || unsupported_format()
+                || !probe.current(self)
+            {
                 return Read::Skip;
             }
             let handle = GetClipboardData(UNICODE_TEXT);
-            if handle.is_null() {
+            // A delayed renderer can return after a pause or policy change.
+            if handle.is_null() || !probe.current(self) {
                 return Read::Skip;
             }
             let units = (GlobalSize(handle) / 2).min(MAX_UNITS + 1);
@@ -141,7 +151,7 @@ impl Port for Native {
         }
     }
 
-    fn write(&self, text: &str) -> Result<u32, &'static str> {
+    fn write(&self, text: &str) -> Result<(), &'static str> {
         if text.contains('\0') || text.len() > MAX_UNITS || self.0 == 0 {
             return Err("unsupported");
         }
@@ -165,7 +175,7 @@ impl Port for Native {
                 GlobalFree(handle);
                 return Err("write");
             }
-            Ok(self.sequence())
+            Ok(())
         }
     }
 }
