@@ -3,8 +3,11 @@
 ## Windows 11 text preview
 
 Capture is off until explicit consent. The tray can pause and resume it. Only subsequent
-clipboard changes are sampled. Reopening, resuming and editing exclusions discard existing
-contents. Optional exclusions inspect the clipboard owner's executable basename in memory.
+clipboard changes are sampled. Enabling, reopening, resuming and editing exclusions skip
+existing contents. If the initial sequence is zero, the app checks for the presence of a
+format without reading its data. Unless it confirms an empty clipboard, the next nonzero
+sequence establishes a baseline without capture.
+Optional exclusions inspect the clipboard owner's executable basename in memory.
 The full path and per-record owner are discarded. With exclusions, unknown owners are skipped.
 Proxies and secret detection can miss sensitive data. Pause before handling secrets.
 

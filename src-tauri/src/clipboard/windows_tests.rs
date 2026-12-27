@@ -12,11 +12,15 @@ struct Fake {
     value: RefCell<String>,
     owner: Option<String>,
     busy: bool,
+    format_present: Cell<bool>,
+    format_error: bool,
+    checks: Cell<u32>,
     reads: Cell<u32>,
     writes: Cell<u32>,
 }
 impl Fake {
     fn copy(&self, text: &str) {
+        self.format_present.set(true);
         self.seq.set(self.seq.get() + 1);
         self.value.replace(text.to_string());
     }
@@ -24,6 +28,10 @@ impl Fake {
 impl Port for Fake {
     fn sequence(&self) -> u32 {
         self.seq.get()
+    }
+    fn confirm_empty_zero(&self) -> bool {
+        self.checks.set(self.checks.get() + 1);
+        !self.busy && !self.format_error && !self.format_present.get() && self.sequence() == 0
     }
     fn read(&self, denied: &[String]) -> Read {
         self.reads.set(self.reads.get() + 1);
@@ -63,6 +71,125 @@ fn enabled() -> (Database, Monitor, Fake) {
     };
     m.configure(&db.update_capture_preferences(&prefs).unwrap(), &port);
     (db, m, port)
+}
+
+#[test]
+fn verified_empty_start_captures_first_change_once() {
+    let (db, mut m, _) = enabled();
+    let port = Fake::default();
+    m.configure(&db.capture_preferences().unwrap(), &port);
+    for _ in 0..4 {
+        tick(&mut m, &db, &port);
+    }
+    assert_eq!(port.reads.get(), 0);
+    port.copy("first new copy");
+    for _ in 0..4 {
+        tick(&mut m, &db, &port);
+    }
+    assert_eq!(db.list("", false, 50, 0).unwrap().len(), 1);
+    assert_eq!((port.reads.get(), port.writes.get()), (1, 0));
+    assert_eq!(port.checks.get(), 1);
+}
+
+#[test]
+fn unknown_zero_skips_first_reliable_sequence() {
+    let (db, mut m, _) = enabled();
+    let prefs = db.capture_preferences().unwrap();
+    for (busy, format_error, existing) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let mut port = Fake {
+            busy,
+            format_error,
+            ..Default::default()
+        };
+        port.format_present.set(existing);
+        m.configure(&prefs, &port);
+        port.busy = false;
+        port.format_error = false;
+        tick(&mut m, &db, &port);
+        port.copy("untrusted baseline");
+        tick(&mut m, &db, &port);
+        tick(&mut m, &db, &port);
+        assert_eq!((port.checks.get(), port.reads.get()), (1, 0));
+        port.copy("after baseline");
+        tick(&mut m, &db, &port);
+        assert_eq!(port.reads.get(), 1);
+        port.seq.set(0);
+        tick(&mut m, &db, &port);
+        port.copy("after access loss");
+        tick(&mut m, &db, &port);
+        assert_eq!(port.reads.get(), 1);
+    }
+    assert_eq!(db.list("", false, 50, 0).unwrap().len(), 1);
+    assert!(db.list("untrusted", false, 50, 0).unwrap().is_empty());
+}
+
+#[test]
+fn pause_invalidates_empty_and_old_probes() {
+    let (db, mut m, _) = enabled();
+    let port = Fake::default();
+    let mut prefs = CapturePreferences::default();
+    m.configure(&prefs, &port);
+    tick(&mut m, &db, &port);
+    assert_eq!(port.checks.get(), 0);
+    prefs.onboarding_completed = true;
+    m.configure(&prefs, &port);
+    port.copy("in flight");
+    let ticket = m.begin(&port).unwrap();
+    let payload = port.read(&[]);
+    prefs.capture_paused = true;
+    port.seq.set(0);
+    m.configure(&prefs, &port);
+    port.copy("while paused");
+    tick(&mut m, &db, &port);
+    assert_eq!(port.checks.get(), 1);
+    // The old ticket has the same sequence as the paused copy.
+    prefs.capture_paused = false;
+    m.configure(&prefs, &port);
+    assert!(!m.finish(&db, &port, ticket, payload));
+    tick(&mut m, &db, &port);
+    assert_eq!(port.reads.get(), 1);
+    assert!(db.list("", false, 50, 0).unwrap().is_empty());
+    let empty = Fake::default();
+    prefs.capture_paused = true;
+    m.configure(&prefs, &empty);
+    prefs.capture_paused = false;
+    m.configure(&prefs, &empty);
+    empty.copy("after resume");
+    tick(&mut m, &db, &empty);
+    assert_eq!((empty.checks.get(), empty.reads.get()), (1, 1));
+    assert_eq!(db.list("", false, 50, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn first_change_obeys_filters_and_busy_retry() {
+    let (db, mut m, _) = enabled();
+    let mut prefs = db.capture_preferences().unwrap();
+    prefs.denied_apps.push("examplevault".into());
+    for owner in [None, Some("ExampleVault"), Some("ExampleEditor")] {
+        let mut port = Fake {
+            owner: owner.map(str::to_owned),
+            ..Default::default()
+        };
+        m.configure(&prefs, &port);
+        port.copy(if owner == Some("ExampleEditor") {
+            concat!("password=", "TEST_ONLY_", "123456")
+        } else {
+            "excluded first change"
+        });
+        port.busy = true;
+        tick(&mut m, &db, &port);
+        assert_eq!(m.notice, "busy");
+        port.busy = false;
+        tick(&mut m, &db, &port);
+        tick(&mut m, &db, &port);
+        assert_eq!(port.reads.get(), 2);
+        assert!(db.list("", false, 50, 0).unwrap().is_empty());
+    }
+    assert_eq!(db.recent_capture_status_events().unwrap().len(), 1);
 }
 
 #[test]

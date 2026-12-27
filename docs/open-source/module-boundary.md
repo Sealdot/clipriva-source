@@ -6,7 +6,9 @@ Windows builds use src/windows and src-tauri/src/windows with clipboard/windows_
 They reuse shared classification, capture policy, database migrations, search and deletion.
 Only history, recycle, explicit restoration, preferences and local window commands are registered.
 Webviews have event listen/unlisten permissions only. The Win32 adapter owns clipboard and
-optional process-name access. The Windows startup guard owns the profile lock. The separate
+optional process-name access. For a zero sequence the adapter reports only whether it
+confirmed an empty clipboard. The monitor keeps this separate from an unknown baseline.
+The Windows startup guard owns the profile lock. The separate
 native Quick Paste guard checks window and focus ownership on open and while visible.
 A user request may ask Windows for the foreground once. The guard hides the WebView until
 ownership is confirmed and never retries activation, simulates input or exposes OS handles

@@ -2,7 +2,7 @@
 use crate::clipboard::monitor::{allowed, Port, Read};
 use std::{path::Path, ptr};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, GlobalFree, HWND},
+    Foundation::{CloseHandle, GetLastError, GlobalFree, SetLastError, ERROR_SUCCESS, HWND},
     System::{
         DataExchange::*,
         Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE},
@@ -88,6 +88,19 @@ fn unsupported_format() -> bool {
 impl Port for Native {
     fn sequence(&self) -> u32 {
         unsafe { GetClipboardSequenceNumber() }
+    }
+
+    fn confirm_empty_zero(&self) -> bool {
+        let Some(_guard) = Open::acquire(ptr::null_mut()) else {
+            return false;
+        };
+        // SAFETY: keep the clipboard open through the sequence recheck. Zero
+        // means end of enumeration only with ERROR_SUCCESS. Even one delayed
+        // format disqualifies the baseline, without requesting its contents.
+        unsafe {
+            SetLastError(ERROR_SUCCESS);
+            EnumClipboardFormats(0) == 0 && GetLastError() == ERROR_SUCCESS && self.sequence() == 0
+        }
     }
 
     fn read(&self, denied: &[String]) -> Read {

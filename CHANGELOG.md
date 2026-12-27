@@ -11,6 +11,8 @@ All notable changes to ClipRiva are documented in this file. The format follows
 - Add an opt-in Windows 11 x64 text history workspace and tray, pause/resume, exclusion handling,
   key conflict recovery, Quick Paste clipboard restoration and recycle-bin controls.
 - Separate the Windows native command surface, webview permissions and local profile from macOS.
+- Capture the first new copy after verifying an empty Windows clipboard at sequence zero.
+  Skip the first nonzero observation when the initial clipboard state is uncertain.
 - Clear stale results and selection immediately on refresh, navigation or search changes.
   Ignore out-of-order replies and keep failed searches inactive until a new search succeeds.
 - Use the existing time crate for UTC timestamps, expiry and Local Link. Align Tauri 2.13.1

@@ -4,6 +4,8 @@ use crate::db::Database;
 
 pub(crate) trait Port {
     fn sequence(&self) -> u32;
+    /// Positive evidence of zero formats at sequence zero. Never read a payload.
+    fn confirm_empty_zero(&self) -> bool;
     fn read(&self, denied: &[String]) -> Read;
     fn write(&self, text: &str) -> Result<u32, &'static str>;
 }
@@ -18,7 +20,8 @@ pub(crate) enum Read {
 #[derive(Default)]
 pub(crate) struct Monitor {
     active: bool,
-    last: u32,
+    // None is unknown. Only a verified empty clipboard can establish Some(0).
+    last: Option<u32>,
     revision: u64,
     exclusions: Vec<String>,
     pub notice: &'static str,
@@ -46,8 +49,12 @@ impl Monitor {
         self.active = prefs.onboarding_completed && !prefs.capture_paused;
         self.revision = self.revision.wrapping_add(1);
         self.exclusions.clone_from(&prefs.denied_apps);
-        // Snapshot just a sequence number, never the pre-existing value.
-        self.last = if self.active { port.sequence() } else { 0 };
+        self.last = if self.active {
+            let sequence = port.sequence();
+            (sequence != 0 || port.confirm_empty_zero()).then_some(sequence)
+        } else {
+            None
+        };
         self.notice = "";
     }
 
@@ -56,9 +63,13 @@ impl Monitor {
             return None;
         }
         let sequence = port.sequence();
-        // A zero sequence means unavailable. Re-establish a baseline after it.
-        if sequence == 0 || self.last == 0 || self.last == sequence {
-            self.last = sequence;
+        if self.last == Some(sequence) {
+            return None;
+        }
+        // A later loss of access invalidates a nonzero baseline. When unknown,
+        // consume the first reliable sequence without sampling its contents.
+        if sequence == 0 || self.last.is_none() {
+            self.last = (sequence != 0).then_some(sequence);
             return None;
         }
         Some(Probe {
@@ -78,7 +89,7 @@ impl Monitor {
             // Leave last unchanged. Retry without sleeping on the UI thread.
             self.notice = "busy";
         } else {
-            self.last = probe.sequence;
+            self.last = Some(probe.sequence);
             self.notice = match read {
                 Read::Text(text) => match db.capture_text(&text, None) {
                     Ok(item) => {
@@ -107,7 +118,8 @@ impl Monitor {
         ) {
             return Err("unsupported");
         }
-        self.last = port.write(&item.content)?;
+        let sequence = port.write(&item.content)?;
+        self.last = (sequence != 0).then_some(sequence);
         self.revision = self.revision.wrapping_add(1);
         self.notice = "";
         // The write already succeeded even if recording usage fails.

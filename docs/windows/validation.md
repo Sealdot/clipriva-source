@@ -10,7 +10,7 @@ that exact commit. Re-run [the build and release checklist](build.md) after merg
 | Case | Evidence | Scope |
 | --- | --- | --- |
 | C01 | Rust fake + SQLite and React | Two captures, serialized Quick Paste results, Chinese substring, one selected ID, one write, no repeated read or simulated paste |
-| C02 | Rust fake + SQLite | Pre-consent, pending probe, pause, resume, next copy and unchanged baseline |
+| C02 | Rust fake + SQLite | Consent, verified empty start, unavailable or ambiguous zero, pause and resume, stale probes, first change and duplicate polling |
 | C03 | Rust fake + SQLite | Synthetic secret blocked before history, search and diagnostic export, content-free status |
 | C04 | Rust fake + SQLite | Normalized exclusions, denied and unknown owners, skip notice and no owner saved on an allowed record |
 | C05 | Rust fake + SQLite | Busy read retry, repeated polls, consecutive duplicate and supplementary Unicode |

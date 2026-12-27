@@ -9,7 +9,12 @@ It checks again while the popup is visible, even if no WebView blur arrives. An 
 or foreign foreground dismisses the popup. Checks stop on dismissal. Window handles and
 focus state are transient and never cross the WebView boundary.
 
-Consent and pause state in local preferences gate a sequence-number baseline. A background
+Consent and pause state in local preferences gate a sequence-number baseline. For an initial
+zero, open the clipboard and check for a first format without reading any data. Accept zero
+only if enumeration ends without error and the sequence is still zero while open. Access
+failure, a present format or a later loss of a nonzero sequence leaves the baseline unknown.
+In that case skip the first nonzero observation. No baseline operation changes the clipboard.
+A background
 poll checks for changes. Under an open clipboard, consult optional owner exclusions before
 reading text. Skip unknown owners when configured, non-text offers and recognized opt-outs.
 Reject stale revisions after pause, resume or restore. Run the shared sensitive policy before
