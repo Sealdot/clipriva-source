@@ -345,6 +345,12 @@ footer [role="status"] {
   margin-bottom: 11px;
   stroke-width: 1.4;
 }
+.empty h2 {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: inherit;
+}
 .empty button {
   margin-top: 7px;
   color: var(--teal);
@@ -383,6 +389,11 @@ textarea {
 }
 .line {
   margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.binding {
+  color: #385367;
+  font-size: 13px;
 }
 .quick {
   border: 1px solid #9baebd;

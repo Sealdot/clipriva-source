@@ -124,6 +124,16 @@ describe("Windows preview", () => {
     fireEvent.click(screen.getByText("取消"));
     expect(bridge).not.toHaveBeenCalledWith("win_cleanup", expect.anything());
   });
+  it("C06 exposes a loaded empty history after restart, distinct from loading", async () => {
+    bridge.mockResolvedValueOnce(state).mockResolvedValueOnce([]);
+    render(<Workspace quick={false} />);
+    expect(screen.queryByRole("heading", { name: "暂无剪贴历史" })).toBeNull();
+    expect(await screen.findByRole("heading", { name: "暂无剪贴历史" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "剪贴历史，0 条" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "清空历史" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "暂停采集" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "恢复到剪贴板" })).toBeNull();
+  });
   it("C06 distinguishes the single bulk action from every individual trash button", async () => {
     let cleared = false;
     bridge.mockImplementation(async (command) => {
@@ -155,5 +165,36 @@ describe("Windows preview", () => {
     fireEvent.change(screen.getByLabelText("快捷键"), { target: { value: "Ctrl+Alt+Q" } });
     fireEvent.click(screen.getByText("应用快捷键"));
     expect(bridge).toHaveBeenCalledWith("win_shortcut", { shortcut: "Ctrl+Alt+Q" });
+  });
+  it("C07 distinguishes a pending selection from a saved binding across navigation", async () => {
+    let saved = false;
+    bridge.mockImplementation(async (command) => {
+      if (command === "win_state")
+        return saved
+          ? state
+          : { ...state, conflict: true, shortcut: "CommandOrControl+Shift+Space" };
+      if (command === "win_search") return [];
+      if (command === "win_shortcut") saved = true;
+    });
+    render(<Workspace quick={false} />);
+    fireEvent.click(await screen.findByRole("button", { name: /快捷键不可用/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "快捷键" }), {
+      target: { value: "Ctrl+Shift+J" },
+    });
+    const binding = { name: "已生效 Ctrl + Shift + J" };
+    expect(screen.getByRole("status", { name: "待应用 Ctrl + Shift + J" })).toBeVisible();
+    expect(screen.queryByRole("status", binding)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "应用快捷键" }));
+    expect(await screen.findByRole("status", binding)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "剪贴历史" }));
+    expect(
+      await screen.findByRole("button", { name: /快速搜索 Ctrl \+ Shift \+ J/ }),
+    ).toBeEnabled();
+    expect(screen.queryByText(/快捷键不可用/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "偏好设置" }));
+    expect(await screen.findByRole("status", binding)).toBeVisible();
+    expect(bridge.mock.calls.filter(([name]) => name === "win_shortcut")).toEqual([
+      ["win_shortcut", { shortcut: "Ctrl+Shift+J" }],
+    ]);
   });
 });

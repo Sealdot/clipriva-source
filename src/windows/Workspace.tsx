@@ -71,6 +71,12 @@ const formatTime = new Intl.DateTimeFormat("zh-CN", {
 function Preferences({ state, run }: { state: Status; run: Run }) {
   const [key, setKey] = useState(state.shortcut);
   const [denied, setDenied] = useState(state.denied.join("\n"));
+  const binding =
+    key !== state.shortcut
+      ? `待应用 ${displayKey(key)}`
+      : state.conflict
+        ? "当前快捷键不可用"
+        : `已生效 ${displayKey(key)}`;
   return (
     <section className="preferences">
       <h2>
@@ -92,6 +98,9 @@ function Preferences({ state, run }: { state: Status; run: Run }) {
         >
           应用快捷键
         </button>
+        <span className="binding" role="status" aria-label={binding}>
+          {binding}
+        </span>
       </div>
       {state.conflict && <p className="warning">{warnings.conflict}。仍可通过托盘搜索。</p>}
       <h2>
@@ -469,7 +478,7 @@ export function Workspace({ quick }: { quick: boolean }) {
               {loaded && rows.length === 0 && (
                 <div className="empty">
                   {inBin ? <Trash2 /> : <ClipboardList />}
-                  <strong>
+                  <h2>
                     {inBin
                       ? "回收站为空"
                       : query
@@ -477,7 +486,7 @@ export function Workspace({ quick }: { quick: boolean }) {
                         : offset
                           ? "已到最后一页"
                           : "暂无剪贴历史"}
-                  </strong>
+                  </h2>
                   {!inBin && !query && !offset && (
                     <p>
                       {opt
