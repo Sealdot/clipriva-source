@@ -20,6 +20,7 @@ Windows 11 x64 · 应用版本 2.0.0-alpha.1 · 简体中文 · 未签名的便�
   再次运行不会打开第二份历史窗口，请通过托盘打开。
 - 复制两段普通文本，在剪贴历史搜索第一段，或用 Ctrl + Shift + 空格打开快速搜索。
   输入关键词，用 ↑ ↓ 选择，按 Enter 恢复到系统剪贴板，切回目标应用按 Ctrl + V。
+  改查、清空或重新打开后，请等新列表出现再选。读取失败时点“重试”，旧记录不会被恢复。
   不会自动向其他窗口发送按键。若快捷键不可用，从托盘进入搜索，或在偏好设置更改组合。
 - 暂停后再恢复不会补录期间的内容。重启沿用选择，跳过启动时已有内容。
   普通文本会归一化换行和重复的横向空白。连续相同内容会合并，快速搜索最多列 20 条。
@@ -47,7 +48,8 @@ Windows 11 x64 · 应用版本 2.0.0-alpha.1 · 简体中文 · 未签名的便�
 Unsigned Windows 11 x64 preview, Simplified Chinese UI. Verify the SHA-256, extract the ZIP
 and run ClipRiva.exe with WebView2 Runtime installed. Select 启用采集 to opt in. Only new
 plain text is collected. Press Ctrl + Shift + Space for Quick Paste, search, select a row
-and press Enter to restore it. Paste manually with Ctrl + V. Use the tray to open, pause
+and press Enter to restore it. Wait for new results after changing or clearing a search.
+If a read fails, choose 重试 to retry. Paste manually with Ctrl + V. Use the tray to open, pause
 or quit. Change a conflicting shortcut under 偏好设置. Closing the window keeps the tray active.
 
 Local SQLite history is unencrypted. Pause before copying secrets. Exclusions check the

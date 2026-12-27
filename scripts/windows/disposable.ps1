@@ -106,8 +106,17 @@ try {
   Wait-ClipCondition { $null -ne (Find-ClipControl '搜索历史') }
   $inputBox = Find-ClipControl '搜索历史'
   $inputBox.SetFocus()
-  $inputBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('纸船')
-  Start-Sleep -Milliseconds 800
+  $value = $inputBox.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+  $value.SetValue('纸船')
+  # A fixed delay can fire Enter during an IPC refresh. Wait for the two
+  # synthetic rows to filter down to one actionable result.
+  Wait-ClipCondition {
+    Assert-ClipOwner $script:window
+    $ui = [Windows.Automation.AutomationElement]::FromHandle($script:window)
+    $matchesName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
+    $value.Current.Value -ceq '纸船' -and
+      $ui.FindAll([Windows.Automation.TreeScope]::Descendants,$matchesName).Count -eq 1
+  }
   Send-ClipTestKey '{ENTER}'
   Wait-ClipCondition { [Windows.Forms.Clipboard]::GetText() -ceq $first }
   $script:window = $script:main

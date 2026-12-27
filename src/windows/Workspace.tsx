@@ -151,7 +151,9 @@ export function Workspace({ quick }: { quick: boolean }) {
   const [failure, setFailure] = useState("");
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [revision, setRevision] = useState(0);
-  const [loaded, setLoaded] = useState(false);
+  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+  const loaded = phase === "ready";
+  const generation = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const active = useRef<HTMLButtonElement>(null);
   const ready = useRef(false);
@@ -159,30 +161,39 @@ export function Workspace({ quick }: { quick: boolean }) {
   const inBin = view === "bin";
   const settings = view === "settings";
   const running = status?.enabled && !status.paused;
-  const refresh = useCallback(() => setRevision((n) => n + 1), []);
-  const search = useCallback((value: string) => {
-    setQuery(value);
-    setOffset(0);
+  const refresh = useCallback(() => {
+    // Invalidate even same-query handlers immediately, before React commits
+    // the next render or cleans up the last in-flight request.
+    generation.current += 1;
+    setRevision(generation.current);
+    setPhase("loading");
+    setRows([]);
     setSelected(0);
+    setFailure("");
     setConfirmation(undefined);
   }, []);
+  function page(start: number) {
+    setOffset(start);
+    refresh();
+  }
+  const search = useCallback(
+    (value: string) => {
+      setQuery(value);
+      setOffset(0);
+      refresh();
+    },
+    [refresh],
+  );
   function navigate(next: View) {
     setView(next);
     search("");
-    setRows([]);
-    setFailure("");
-    setLoaded(false);
-    refresh();
   }
   const run: Run = async (name, args, success) => {
     try {
       setFailure("");
       await invoke(name, args);
       if (success) setMessage(success);
-      if (name === "win_cleanup") {
-        setOffset(0);
-        setSelected(0);
-      }
+      if (name === "win_cleanup") setOffset(0);
       refresh();
     } catch (err) {
       setFailure(warnings[String(err)] ?? "操作未完成，请重试");
@@ -194,8 +205,6 @@ export function Workspace({ quick }: { quick: boolean }) {
       listeners.push(
         listen("quick-paste-opened", () => {
           search("");
-          setFailure("");
-          refresh();
           requestAnimationFrame(() => input.current?.focus());
         }),
       );
@@ -208,9 +217,9 @@ export function Workspace({ quick }: { quick: boolean }) {
     const timer = window.setTimeout(() => setMessage(""), 2600);
     return () => window.clearTimeout(timer);
   }, [message]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: native change events invalidate the current result via revision
   useEffect(() => {
-    let current = true;
+    let disposed = false;
+    const current = () => !disposed && revision === generation.current;
     const load = async () => {
       try {
         const [state, items] = await Promise.all([
@@ -219,22 +228,24 @@ export function Workspace({ quick }: { quick: boolean }) {
             ? Promise.resolve([])
             : invoke<Row[]>("win_search", { view, query, offset }),
         ]);
-        if (!current) return;
+        if (!current()) return;
         setStatus(state);
         setRows(items);
-        setLoaded(true);
-        setSelected((n) => Math.max(0, Math.min(n, items.length - 1)));
+        setPhase("ready");
         if (!ready.current) {
           ready.current = true;
           await control("ready");
         }
       } catch {
-        if (current) setFailure("本地数据读取失败，请重试");
+        if (!current()) return;
+        setRows([]);
+        setSelected(0);
+        setPhase("error");
       }
     };
     const timer = window.setTimeout(load, query ? 80 : 0);
     return () => {
-      current = false;
+      disposed = true;
       window.clearTimeout(timer);
     };
   }, [view, query, offset, revision]);
@@ -242,7 +253,7 @@ export function Workspace({ quick }: { quick: boolean }) {
     if (selected >= 0 && loaded) active.current?.scrollIntoView?.({ block: "nearest" });
   }, [selected, loaded]);
   async function copy(row: Row) {
-    if (copying.current) return;
+    if (!loaded || inBin || revision !== generation.current || copying.current) return;
     copying.current = true;
     await run("win_copy", { id: row.id }, quick ? undefined : "已恢复到剪贴板，请按 Ctrl + V 粘贴");
     copying.current = false;
@@ -253,7 +264,7 @@ export function Workspace({ quick }: { quick: boolean }) {
     if (event.key === "Escape") {
       if (quick) void control("hide");
       else search("");
-    } else if (row && loaded) {
+    } else if (row && loaded && revision === generation.current) {
       if (event.key === "Enter") void copy(row);
       else if (event.key === "ArrowDown") setSelected(Math.min(rows.length - 1, selected + 1));
       else if (event.key === "ArrowUp") setSelected(Math.max(0, selected - 1));
@@ -262,7 +273,13 @@ export function Workspace({ quick }: { quick: boolean }) {
     event.preventDefault();
   }
   const opt = status && !status.enabled;
-  const notice = failure || message || warnings[status?.notice ?? ""];
+  const notice =
+    phase === "error"
+      ? "本地数据读取失败，请重试"
+      : failure ||
+        message ||
+        warnings[status?.notice ?? ""] ||
+        (phase === "loading" && "正在读取…");
   return (
     <div className={quick ? "shell quick" : "shell"}>
       {!quick && (
@@ -365,11 +382,7 @@ export function Workspace({ quick }: { quick: boolean }) {
                   aria-label="搜索历史"
                   placeholder={quick ? "快速搜索剪贴历史" : "搜索文本…"}
                   onKeyDown={keydown}
-                  onChange={(e) => {
-                    search(e.target.value);
-                    setRows([]);
-                    setLoaded(false);
-                  }}
+                  onChange={(e) => search(e.target.value)}
                 />
                 {query && (
                   <button
@@ -424,7 +437,7 @@ export function Workspace({ quick }: { quick: boolean }) {
                 </button>
               </div>
             )}
-            <div className="results">
+            <div className="results" aria-busy={phase === "loading"}>
               {loaded && rows.length === 0 && (
                 <div className="empty">
                   {inBin ? <Trash2 /> : <ClipboardList />}
@@ -501,7 +514,7 @@ export function Workspace({ quick }: { quick: boolean }) {
         )}
         <footer>
           <span role="status">
-            {message && !failure && <Check />}
+            {message && !failure && loaded && <Check />}
             {notice ||
               (quick
                 ? "↑ ↓ 选择　回车恢复　Ctrl + V 手动粘贴"
@@ -512,16 +525,18 @@ export function Workspace({ quick }: { quick: boolean }) {
                     : "点击记录恢复到剪贴板，再按 Ctrl + V 粘贴")}
           </span>
           <div className="spacer" />
+          {phase === "error" && (
+            <button type="button" onClick={refresh}>
+              重试
+            </button>
+          )}
           {view === "history" && (offset > 0 || rows.length === 50) && (
             <>
               <button
                 type="button"
                 aria-label="上一页"
                 disabled={offset === 0}
-                onClick={() => {
-                  setOffset(offset - 50);
-                  setSelected(0);
-                }}
+                onClick={() => page(offset - 50)}
               >
                 <ArrowLeft />
               </button>
@@ -530,10 +545,7 @@ export function Workspace({ quick }: { quick: boolean }) {
                 type="button"
                 aria-label="下一页"
                 disabled={rows.length < 50}
-                onClick={() => {
-                  setOffset(offset + 50);
-                  setSelected(0);
-                }}
+                onClick={() => page(offset + 50)}
               >
                 <ArrowRight />
               </button>
