@@ -1,9 +1,10 @@
-name: Verify locked Windows package and test both search drivers
+name: Observe UI control counts after the initial Quick Paste check
 on:
   push:
     branches: [codex/verify-windows-fa435ad]
 permissions:
   contents: read
+  actions: read
 env:
   CANDIDATE: fa435adef38c3edd58e75dd2bafb36ff2157eb09
   CARGO_INCREMENTAL: '0'
@@ -11,125 +12,11 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 55
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.CANDIDATE }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Check the exact candidate and bootstrap pinned tools
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain) -or (Test-Path .env)) { throw 'Unexpected checkout' }
-          git rev-parse HEAD
-          node scripts/check-release-version.mjs
-          if ($LASTEXITCODE) { throw 'Version mismatch' }
-          rustup toolchain install 1.97.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
-          if ($LASTEXITCODE) { throw 'Rust toolchain failed' }
-          rustc -vV
-          if (!(Test-Path (Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'))) {
-            rustup component add rust-docs
-            if ($LASTEXITCODE) { throw 'Rust attribution missing' }
-          }
-          python -c "import sys,zlib; assert sys.version_info >= (3,11); print(sys.version, zlib.ZLIB_RUNTIME_VERSION)"
-          if ($LASTEXITCODE) { throw 'Python version' }
-          $tools = Join-Path $env:RUNNER_TEMP 'pin'
-          New-Item -ItemType Directory $tools | Out-Null
-          Copy-Item tools/ci-pnpm/package*.json $tools
-          npm.cmd ci --prefix $tools --ignore-scripts --registry=https://registry.npmjs.org
-          if ($LASTEXITCODE) { throw 'pnpm bootstrap' }
-          "$tools\node_modules\.bin" >> $env:GITHUB_PATH
-      - name: Verify immutable WebView2 notice inputs before compiling
-        shell: python
-        run: |
-          import hashlib, os, subprocess, sys, tempfile, time
-          from pathlib import Path
-          sys.dont_write_bytecode = True
-          sys.path.insert(0, 'scripts/windows')
-          import package
-          rev = 'edc2caf886175ccaebe86078c9cfe1ae2a187328'
-          digest = '0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73'
-          sdk = '56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db'
-          if package.BINDINGS != f'https://raw.githubusercontent.com/wravery/webview2-rs/{rev}/LICENSE':
-              raise SystemExit('Unexpected bindings notice URL')
-          cache = Path(os.environ['RUNNER_TEMP']) / 'candidate' / 'build-cache'
-          cache.mkdir(parents=True, exist_ok=False)
-          # Read exactly the same committed LICENSE blob through Git, without a checkout.
-          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as folder:
-              def git(*args):
-                  return subprocess.check_output(['git','-C',folder,*args], timeout=120)
-              git('init', '--quiet')
-              for n in range(3):
-                  try:
-                      git('-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--depth=1',
-                          'https://github.com/wravery/webview2-rs.git', rev)
-                      break
-                  except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
-                      if n == 2:
-                          raise
-                      time.sleep(3 * (n + 1))
-              if git('rev-parse','FETCH_HEAD').decode().strip() != rev:
-                  raise SystemExit('Unexpected bindings commit')
-              data = git('cat-file','blob',rev + ':LICENSE')
-          if hashlib.sha256(data).hexdigest() != digest:
-              raise SystemExit('Unexpected upstream notice digest')
-          (cache / digest).write_bytes(data)
-          package.fetch(cache, package.BINDINGS, digest)
-          package.fetch(cache, package.SDK, sdk)
-          print('Pinned notice and WebView2 SDK hashes verified')
-      - name: Build and test on Windows x64
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:PYTHONUTF8 = '1'
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'ct'
-          $dest = Join-Path $env:RUNNER_TEMP 'candidate'
-          ./scripts/windows/build.ps1 -Output $dest -RunChecks
-          if ($LASTEXITCODE) { throw 'Build or verification failed' }
-          if (git status --porcelain --untracked-files=all) { throw 'Dirty checkout' }
-          Copy-Item "$dest\build-cache\dependency-licenses.json" $dest
-          $zip = Get-Item "$dest\*.zip"
-          $expected = (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]
-          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expected) { throw 'ZIP mismatch' }
-          $clean = Join-Path $env:RUNNER_TEMP '解压 复验'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
-          $manifest = Get-Content -LiteralPath ($zip.FullName -replace '\.zip$','.files.sha256')
-          if ((Get-ChildItem $clean -File -Recurse).Count -ne $manifest.Count) { throw 'File count mismatch' }
-          foreach ($line in $manifest) {
-            $hash, $size, $file = $line -split '  ', 3
-            if ($file -notmatch '^[A-Za-z0-9_.-]+$') { throw 'Unexpected file' }
-            $p = Join-Path $clean $file
-            if ((Get-Item $p).Length -ne [long]$size -or (Get-FileHash $p).Hash -ne $hash) { throw 'Manifest mismatch' }
-          }
-          $exe = Join-Path $clean 'ClipRiva.exe'
-          (Get-FileHash $exe).Hash
-          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
-      - name: Retain only the reviewed package inputs for independent QA
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: win-x64-review
-          retention-days: 3
-          compression-level: 0
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/candidate/*.zip
-            ${{ runner.temp }}/candidate/*.sha256
-            ${{ runner.temp }}/candidate/dependency-licenses.json
   isolated:
-    needs: windows
     strategy:
       fail-fast: false
       matrix:
         image: [windows-2022, windows-2025]
-        driver: [Unicode, ValuePattern]
     runs-on: ${{ matrix.image }}
     timeout-minutes: 15
     steps:
@@ -140,6 +27,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: win-x64-review
+          run-id: 52060175305
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/review
       - name: Check the disposable guest and install the signed WebView2 runtime if absent
         shell: pwsh
@@ -172,26 +61,73 @@ jobs:
           }
           if (!$version) { throw 'WebView2 required' }
           "Verified WebView2 runtime version: $version"
-      - name: Verify two cold launches from a clean extraction
+      - name: Observe only counts and known fixture flags after a failed assertion
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') { throw 'Disposable guest required' }
           $zip = Get-Item "$env:RUNNER_TEMP\review\*.zip"
-          if ((Get-FileHash $zip.FullName).Hash -ne (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]) { throw 'ZIP mismatch' }
+          if ((Get-FileHash $zip.FullName).Hash -ne '4bd38bc5eb53744d9a81e0afa1a356001799941053e6a0951edb4d91a15fc7a7') { throw 'Unexpected archive' }
           $clean = Join-Path $env:RUNNER_TEMP '独立 验收'
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
           $exe = Join-Path $clean 'ClipRiva.exe'
-          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
-          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
-          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
-          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
-          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
-      - name: Exercise synthetic input on a disposable VM
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
-          $exe = Join-Path $env:RUNNER_TEMP '独立 验收\ClipRiva.exe'
-          pwsh -NoProfile -STA -File scripts/windows/disposable.ps1 -Exe $exe -DisposableGitHubRunner -QueryDriver '${{ matrix.driver }}'
+          if ((Get-FileHash $exe).Hash -ne '486a7515848bb6eda4b60997ee2576372d1df7cf3b832637a3f8e503eb85e65c') { throw 'Unexpected executable' }
+          $normal = [IO.File]::ReadAllText((Resolve-Path 'scripts/windows/disposable.ps1')).Replace("`r`n","`n")
+          $marker = '  $line = $_.InvocationInfo.ScriptLineNumber'
+          if ([regex]::Matches($normal,[regex]::Escape($marker)).Count -ne 1) { throw 'Unexpected diagnostic hook' }
+          $diagnostic = @'
+            $original = $_
+            $line = $original.InvocationInfo.ScriptLineNumber
+            if ($stage -like 'C01*') {
+              try {
+                function Measure-QAWindow([IntPtr]$handle,[string]$tag) {
+                  Assert-ClipOwner $handle
+                  $root = [Windows.Automation.AutomationElement]::FromHandle($handle)
+                  $nodes = $root.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+                  $buttons = 0
+                  $usable = 0
+                  $restores = 0
+                  $fixture1 = 0
+                  $fixture2 = 0
+                  $search = 0
+                  $empty = 0
+                  $status = 0
+                  $quick = 0
+                  $retry = 0
+                  $region = 0
+                  foreach ($node in $nodes) {
+                    $item = $node.Current
+                    if ($item.ControlType -eq [Windows.Automation.ControlType]::Button) {
+                      $buttons++
+                      if ($item.IsEnabled -and !$item.IsOffscreen) { $usable++ }
+                    }
+                    if ($item.Name -like '*恢复到剪贴板*') { $restores++ }
+                    if ($item.Name -like '*橙色纸船*') { $fixture1++ }
+                    if ($item.Name -like '*蓝色笔记*') { $fixture2++ }
+                    if ($item.Name -eq '搜索历史') { $search++ }
+                    if ($item.Name -match '暂无剪贴历史|没有匹配的记录|请在主窗口启用采集') { $empty++ }
+                    if ($item.Name -match '正在读取|正在采集|暂停采集|采集已暂停') { $status++ }
+                    if ($item.Name -match '回车恢复|Esc|关闭快速搜索') { $quick++ }
+                    if ($item.Name -match '重试|读取失败') { $retry++ }
+                    if ($item.Name -match '快速搜索，|匹配结果，|剪贴历史，') { $region++ }
+                  }
+                  $fg = [QAClip]::GetForegroundWindow() -eq $handle
+                  $outside = $root.Current.IsOffscreen
+                  Write-Host "QA $tag fg=$fg offscreen=$outside nodes=$($nodes.Count) btn=$buttons live=$usable restore=$restores first=$fixture1 second=$fixture2 search=$search empty=$empty status=$status hint=$quick retry=$retry region=$region"
+                }
+                $fg = [QAClip]::GetForegroundWindow()
+                [uint32]$qaOwner = 0
+                [void][QAClip]::GetWindowThreadProcessId($fg, [ref]$qaOwner)
+                $owns = $qaOwner -eq $script:child.Id
+                $distinct = $script:window -ne $script:main
+                Write-Host "QA foreground owned=$owns distinct=$distinct"
+                try { Measure-QAWindow $script:window 'target' } catch { Write-Host 'QA target unavailable' }
+                try { Measure-QAWindow $script:main 'main' } catch { Write-Host 'QA main unavailable' }
+              } catch { Write-Host 'QA measurement unavailable' }
+            }
+          '@
+          $file = Join-Path $env:RUNNER_TEMP 'observe.ps1'
+          Copy-Item 'scripts/windows/hosted.ps1' $env:RUNNER_TEMP
+          [IO.File]::WriteAllText($file,$normal.Replace($marker,$diagnostic))
+          pwsh -NoProfile -STA -File $file -Exe $exe -DisposableGitHubRunner -QueryDriver Unicode
           if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
