@@ -127,7 +127,12 @@ pub(super) fn win_control(
                 .map_err(|_| "window")?;
         }
         "ready" => {}
-        "hide" => window.hide().map_err(|_| "window")?,
+        "hide" => {
+            if window.label() == "quick-paste" {
+                super::quick_focus::invalidate(&app);
+            }
+            window.hide().map_err(|_| "window")?;
+        }
         "quick" => crate::toggle_quick_paste_window(&app),
         "main" => crate::reveal_main_window(&app),
         "quit" => app.exit(0),
@@ -273,6 +278,7 @@ pub(super) async fn win_copy(
         .map_err(|_| "busy")?
         .restore(&state.db, &state.port, &id)?;
     if window.label() == "quick-paste" {
+        super::quick_focus::invalidate(&app);
         let _ = window.hide();
     }
     refresh(&app);

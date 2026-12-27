@@ -2,6 +2,7 @@
 mod clipboard;
 mod commands;
 mod instance;
+pub(crate) mod quick_focus;
 
 use crate::{
     clipboard::monitor::{Monitor, Port},
@@ -148,13 +149,19 @@ pub fn run() {
         }
     }
     let builder = tauri::Builder::default()
-        .on_window_event(|window, event| match event {
+        .manage(quick_focus::Focus::default())
+        .on_window_event(move |window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
+                if window.label() == "quick-paste" {
+                    quick_focus::invalidate(window.app_handle());
+                }
                 let _ = window.hide();
             }
-            tauri::WindowEvent::Focused(false) if window.label() == "quick-paste" => {
-                let _ = window.hide();
+            tauri::WindowEvent::Focused(focused)
+                if !isolated && window.label() == "quick-paste" =>
+            {
+                quick_focus::changed(window, *focused);
             }
             _ => {}
         })

@@ -6,7 +6,10 @@ Windows builds use src/windows and src-tauri/src/windows with clipboard/windows_
 They reuse shared classification, capture policy, database migrations, search and deletion.
 Only history, recycle, explicit restoration, preferences and local window commands are registered.
 Webviews have event listen/unlisten permissions only. The Win32 adapter owns clipboard and
-optional process-name access. The automation server/CLI, local peer service, macOS OCR, direct
+optional process-name access. The Windows startup guard owns the profile lock. The separate
+native Quick Paste guard checks window and focus ownership on blur. It can dismiss the popup
+without activating a window, simulating input or exposing OS handles through IPC.
+The automation server/CLI, local peer service, macOS OCR, direct
 paste, login plugin and clipboard plugin are outside the Windows runtime. Dormant shared schema
 tables and pure helpers do not enable those features. See [validation](../windows/validation.md).
 

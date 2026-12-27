@@ -57,6 +57,8 @@ pub(crate) fn toggle_quick_paste_window(app: &tauri::AppHandle) {
         return;
     };
 
+    #[cfg(windows)]
+    windows::quick_focus::invalidate(app);
     if window.is_visible().unwrap_or(false) {
         let _ = window.hide();
         return;

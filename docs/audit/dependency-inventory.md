@@ -94,7 +94,7 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | `time` | 0.3.54 | UTC storage, expiry and Local Link timestamps | MIT OR Apache-2.0 | Yes | Existing locked crate, UTC compatibility tested |
 | `tokio` | 1.54.2 | Async runtime | MIT | Yes | Low |
 | `uuid` | 1.24.0 | Local identifiers | MIT OR Apache-2.0 | Yes | Low |
-| `windows-sys` | 0.61.2 | Win32 text clipboard, owner query and memory handles | MIT OR Apache-2.0 | Yes, Windows only | Sensitive native I/O, isolated adapter and no raw web permission |
+| `windows-sys` | 0.61.2 | Win32 text clipboard, owner query, memory handles and popup focus checks | MIT OR Apache-2.0 | Yes, Windows only | Sensitive native I/O, isolated adapter and no raw web permission |
 | `x25519-dalek` | 3.0.0 | X25519 static-key generation and public-key derivation for the candidate identity | BSD-3-Clause | Yes | Medium; security-critical identity primitive |
 | `zeroize` | 1.9.0 | Clear owned Local Link identity and pending-plaintext buffers on drop | Apache-2.0 OR MIT | Yes | Medium; best-effort secret-buffer hygiene, not a platform memory guarantee |
 | `security-framework` | 3.7.0 | Store the versioned Local Link identity in macOS Keychain | MIT OR Apache-2.0 | Yes, macOS | Medium; OS credential-store lifecycle and accessibility require real-Mac review |
