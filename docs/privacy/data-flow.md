@@ -14,13 +14,14 @@ zero, open the clipboard and check for a first format without reading any data. 
 only if enumeration ends without error and the sequence is still zero while open. Access
 failure, a present format or a later loss of a nonzero sequence leaves the baseline unknown.
 In that case skip the first nonzero observation. No baseline operation changes the clipboard.
-A background
-poll checks for changes. Under an open clipboard, consult optional owner exclusions before
+A background poll checks for changes. Under an open clipboard, consult optional owner exclusions before
 reading text. Skip unknown owners when configured, non-text offers and recognized opt-outs.
 Reject stale revisions after pause, resume or restore. Run the shared sensitive policy before
 normalization, hash, index, history and occurrence writes. Only reason/time can accompany a
 rejected sensitive capture. Keep owner names out of records. Read results through eight native
-commands and content-free refresh events. A selected active ID resolves to its full local
+commands and content-free refresh events. During startup, state and search wait for
+runtime registration. The page shows fixed failure categories without native errors.
+A selected active ID resolves to its full local
 text and a single Unicode clipboard write. The user pastes manually. No outgoing application
 transport. See [retention, storage and deletion](../windows/guide.md).
 

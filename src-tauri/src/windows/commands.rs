@@ -1,7 +1,7 @@
 use super::{refresh, refresh_menu, Result, Runtime};
 use crate::{clipboard::policy::DEFAULT_QUICK_PASTE_SHORTCUT, models::ClipboardItem};
 use serde::Serialize;
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 #[derive(Default)]
@@ -47,16 +47,29 @@ pub(super) struct Status {
     notice: &'static str,
 }
 
+// State<Runtime> as a command argument would reject early IPC before the
+// handler could wait. Never retry a real preferences or SQLite error.
+async fn runtime(app: &AppHandle) -> Result<State<'_, Runtime>> {
+    if let Some(state) = app.try_state() {
+        return Ok(state);
+    }
+    app.state::<super::Startup>().wait().await;
+    app.try_state().ok_or("startup")
+}
+
 #[tauri::command]
-pub(super) async fn win_state(state: State<'_, Runtime>) -> Result<Status> {
+pub(super) async fn win_state(app: AppHandle) -> Result<Status> {
+    let state = runtime(&app).await?;
     let prefs = state.db.capture_preferences().map_err(|_| "database")?;
+    let conflict = !state.isolated && state.keys.lock().map_err(|_| "busy")?.registered.is_none();
+    let notice = state.capture.lock().map_err(|_| "busy")?.notice;
     Ok(Status {
         enabled: prefs.onboarding_completed,
         paused: prefs.capture_paused,
         denied: prefs.denied_apps,
         shortcut: prefs.quick_paste_shortcut,
-        conflict: !state.isolated && state.keys.lock().map_err(|_| "busy")?.registered.is_none(),
-        notice: state.capture.lock().map_err(|_| "busy")?.notice,
+        conflict,
+        notice,
     })
 }
 
@@ -81,11 +94,12 @@ impl From<ClipboardItem> for Row {
 
 #[tauri::command]
 pub(super) async fn win_search(
-    state: State<'_, Runtime>,
+    app: AppHandle,
     view: String,
     query: String,
     offset: u32,
 ) -> Result<Vec<Row>> {
+    let state = runtime(&app).await?;
     search_rows(&state.db, &view, &query, offset)
 }
 

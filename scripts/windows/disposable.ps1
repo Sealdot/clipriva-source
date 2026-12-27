@@ -315,17 +315,17 @@ function Test-ClipEmptyHeading($Root) {
   }
   return $false
 }
-function Test-ClipLoaded($Root, [string]$CaptureButton) {
-  if (Test-ClipVisibleName $Root '本地数据读取失败，请重试') { throw 'History read failed' }
-  return !(Test-ClipVisibleName $Root '正在读取') -and !(Test-ClipVisibleName $Root '正在读取…') -and
-    (Test-ClipVisibleName $Root '搜索历史') -and
-    $null -ne (Read-ClipButton '偏好设置').Pattern -and
-    $null -ne (Read-ClipButton $CaptureButton).Pattern
+function Read-ClipMainRoot {
+  try { return [Windows.Automation.AutomationElement]::FromHandle($script:main) }
+  catch {
+    $script:detail = 'loaded=False providerError=True rootError=True'
+    throw
+  }
 }
 function Test-ClipEmpty {
   Assert-ClipForeground
   $s = Read-ClipProfile
-  $root = [Windows.Automation.AutomationElement]::FromHandle($script:main)
+  $root = Read-ClipMainRoot
   $s.loaded = Test-ClipLoaded $root '暂停采集'
   $s.empty = Test-ClipEmptyHeading $root
   $clear = Read-ClipButton '清空历史'
@@ -405,10 +405,7 @@ function Confirm-ClipMain([string]$Case, [string]$CaptureButton) {
   $script:stage = "$Case history loaded"
   Wait-ClipObservation {
     Assert-ClipForeground
-    $root = [Windows.Automation.AutomationElement]::FromHandle($script:main)
-    $ready = Test-ClipLoaded $root $CaptureButton
-    $script:detail = "loaded=$ready"
-    return $ready
+    return Test-ClipLoaded (Read-ClipMainRoot) $CaptureButton
   }
   Assert-ClipForeground
   Write-Output "$script:stage $script:detail"

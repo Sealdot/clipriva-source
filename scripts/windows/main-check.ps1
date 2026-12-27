@@ -7,6 +7,41 @@ function Test-ClipMainState($State, [switch]$BeforeActivation) {
     $State.visible -and ($BeforeActivation -or $State.active)
 }
 
+function Test-ClipLoaded($Root, [string]$CaptureButton) {
+  # A page failure is terminal, even if its provider detaches during diagnosis.
+  $pageError = $false
+  $stageFlags = [ordered]@{startupFailure='本地服务初始化失败'; stateFailure='采集状态读取失败'
+    searchFailure='历史查询失败'; readyFailure='窗口就绪确认失败'; otherFailure='本地加载失败'}
+  $flag = 'unknownFailure'
+  try {
+    $pageError = (Test-ClipVisibleName $Root '本地数据读取失败，请重试') -or
+      (Test-ClipVisibleName $Root '读取失败')
+    foreach ($key in $stageFlags.Keys) {
+      if (Test-ClipVisibleName $Root $stageFlags[$key]) {
+        $pageError = $true
+        $flag = $key
+        break
+      }
+    }
+    if (!$pageError) {
+      $loading = (Test-ClipVisibleName $Root '正在读取') -or (Test-ClipVisibleName $Root '正在读取…')
+      $search = Test-ClipVisibleName $Root '搜索历史'
+      $prefs = $null -ne (Read-ClipButton '偏好设置').Pattern
+      $capture = $null -ne (Read-ClipButton $CaptureButton).Pattern
+      $loaded = !$loading -and $search -and $prefs -and $capture
+      $script:detail = "loaded=$loaded loading=$loading search=$search prefs=$prefs capture=$capture"
+      return $loaded
+    }
+  } catch {
+    $stale = $_.Exception.GetBaseException().HResult -eq 0x80040201
+    $script:detail = "loaded=False pageError=$pageError providerError=True stale=$stale"
+    if (!$pageError) { throw }
+    throw 'Page failed before provider error'
+  }
+  $script:detail = "loaded=False pageError=True providerError=False $flag=True"
+  throw 'History read failed'
+}
+
 function Test-ClipEmptyState($State) {
   $script:detail = ($State.Keys | ForEach-Object { "$_=$($State[$_])" }) -join ' '
   return $State.active -and $State.loaded -and $State.empty -and $State.clearDisabled -and

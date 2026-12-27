@@ -13,6 +13,8 @@ All notable changes to ClipRiva are documented in this file. The format follows
 - Separate the Windows native command surface, webview permissions and local profile from macOS.
 - Capture the first new copy after verifying an empty Windows clipboard at sequence zero.
   Skip the first nonzero observation when the initial clipboard state is uncertain.
+- Wait for Windows runtime registration before the first history and settings reads.
+  Distinguish load failures from empty history and keep native error details private.
 - Clear stale results and selection immediately on refresh, navigation or search changes.
   Ignore out-of-order replies and keep failed searches inactive until a new search succeeds.
 - Use the existing time crate for UTC timestamps, expiry and Local Link. Align Tauri 2.13.1

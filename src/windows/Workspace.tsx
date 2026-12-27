@@ -60,6 +60,13 @@ const confirms = {
 type Confirmation = { action: keyof typeof confirms; id: string };
 type Run = (name: string, args: Record<string, unknown>, success?: string) => Promise<void>;
 const control = (action: string) => invoke("win_control", { action });
+// Only fixed stage labels can reach the page or accessibility provider.
+class LoadFailure extends Error {}
+function atStage(label: string) {
+  return (cause: unknown): never => {
+    throw new LoadFailure(cause === "startup" ? "本地服务初始化失败" : label);
+  };
+}
 const formatTime = new Intl.DateTimeFormat("zh-CN", {
   month: "numeric",
   day: "numeric",
@@ -160,8 +167,9 @@ export function Workspace({ quick }: { quick: boolean }) {
   const [failure, setFailure] = useState("");
   const [confirmation, setConfirmation] = useState<Confirmation>();
   const [revision, setRevision] = useState(0);
-  const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
+  const [phase, setPhase] = useState<"loading" | "ready" | LoadFailure>("loading");
   const loaded = phase === "ready";
+  const loadFailed = phase instanceof LoadFailure;
   const generation = useRef(0);
   const input = useRef<HTMLInputElement>(null);
   const active = useRef<HTMLButtonElement>(null);
@@ -232,24 +240,25 @@ export function Workspace({ quick }: { quick: boolean }) {
     const load = async () => {
       try {
         const [state, items] = await Promise.all([
-          invoke<Status>("win_state"),
+          invoke<Status>("win_state").catch(atStage("采集状态读取失败")),
           view === "settings"
             ? Promise.resolve([])
-            : invoke<Row[]>("win_search", { view, query, offset }),
+            : invoke<Row[]>("win_search", { view, query, offset }).catch(atStage("历史查询失败")),
         ]);
         if (!current()) return;
+        if (!ready.current) {
+          await control("ready").catch(atStage("窗口就绪确认失败"));
+          ready.current = true;
+          if (!current()) return;
+        }
         setStatus(state);
         setRows(items);
         setPhase("ready");
-        if (!ready.current) {
-          ready.current = true;
-          await control("ready");
-        }
-      } catch {
+      } catch (error) {
         if (!current()) return;
         setRows([]);
         setSelected(0);
-        setPhase("error");
+        setPhase(error instanceof LoadFailure ? error : new LoadFailure("本地加载失败"));
       }
     };
     const timer = window.setTimeout(load, query ? 80 : 0);
@@ -294,13 +303,9 @@ export function Workspace({ quick }: { quick: boolean }) {
     event.preventDefault();
   }
   const opt = status && !status.enabled;
-  const notice =
-    phase === "error"
-      ? "本地数据读取失败，请重试"
-      : failure ||
-        message ||
-        warnings[status?.notice ?? ""] ||
-        (phase === "loading" && "正在读取…");
+  const notice = loadFailed
+    ? "本地数据读取失败，请重试"
+    : failure || message || warnings[status?.notice ?? ""] || (phase === "loading" && "正在读取…");
   return (
     <div className={quick ? "shell quick" : "shell"}>
       {!quick && (
@@ -469,12 +474,17 @@ export function Workspace({ quick }: { quick: boolean }) {
               aria-label={
                 loaded
                   ? `${query ? "匹配结果" : labels[view]}，${rows.length} 条`
-                  : phase === "error"
+                  : loadFailed
                     ? "读取失败"
                     : "正在读取"
               }
               aria-busy={phase === "loading"}
             >
+              {loadFailed && (
+                <div className="empty">
+                  <h2>{phase.message}</h2>
+                </div>
+              )}
               {loaded && rows.length === 0 && (
                 <div className="empty">
                   {inBin ? <Trash2 /> : <ClipboardList />}
@@ -567,7 +577,7 @@ export function Workspace({ quick }: { quick: boolean }) {
                     : "点击记录恢复到剪贴板，再按 Ctrl + V 粘贴")}
           </span>
           <div className="spacer" />
-          {phase === "error" && (
+          {loadFailed && (
             <button type="button" onClick={refresh}>
               重试
             </button>

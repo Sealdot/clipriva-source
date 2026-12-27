@@ -160,4 +160,49 @@ Test-ClipReadback 6 exact 6 $false
 foreach ($kind in 'other','type','different','normalized','missing') {
   Test-ClipReadback 1 $kind 2 $false
 }
+function Test-ClipLoadCase([string]$Label, [string]$Signal, [bool]$Success, [int]$Tries=1) {
+  $script:observations = 0
+  function Test-ClipVisibleName($Root, [string]$Name) {
+    if ($Name -eq '本地数据读取失败，请重试') {
+      if ($Label -eq 'provider') {
+        throw [Runtime.InteropServices.COMException]::new('synthetic',0x80004005)
+      }
+      if ($Label -eq 'stale' -and $observations -eq 1) {
+        throw [Runtime.InteropServices.COMException]::new('synthetic',0x80040201)
+      }
+      if ($Label -eq 'pageThenStale') { return $true }
+    } elseif ($Label -eq 'pageThenStale') {
+      throw [Runtime.InteropServices.COMException]::new('synthetic',0x80040201)
+    }
+    return $Name -eq $Label -or $Name -eq '搜索历史'
+  }
+  function Read-ClipButton([string]$Name) {
+    return @{Pattern=if ($Label -ne $Name) { $true }}
+  }
+  try {
+    Wait-ClipObservation {
+      $script:observations++
+      Test-ClipLoaded 'fake root' '暂停采集'
+    }
+    $ok = $true
+  } catch { $ok = $false }
+  if ($observations -ne $Tries -or !$script:detail.Contains($Signal)) {
+    throw "Unexpected observation in case $script:cases"
+  }
+  Assert-ClipState $Success $ok
+}
+Test-ClipLoadCase 'ok' 'loaded=True' $true
+Test-ClipLoadCase '正在读取…' 'loading=True' $false 8
+Test-ClipLoadCase '暂停采集' 'capture=False' $false 8
+Test-ClipLoadCase '偏好设置' 'prefs=False' $false 8
+Test-ClipLoadCase '本地数据读取失败，请重试' 'pageError=True' $false
+Test-ClipLoadCase '读取失败' 'unknownFailure=True' $false
+Test-ClipLoadCase '本地服务初始化失败' 'startupFailure=True' $false
+Test-ClipLoadCase '采集状态读取失败' 'stateFailure=True' $false
+Test-ClipLoadCase '历史查询失败' 'searchFailure=True' $false
+Test-ClipLoadCase '窗口就绪确认失败' 'readyFailure=True' $false
+Test-ClipLoadCase '本地加载失败' 'otherFailure=True' $false
+Test-ClipLoadCase 'provider' 'pageError=False providerError=True stale=False' $false
+Test-ClipLoadCase 'stale' 'loaded=True' $true 2
+Test-ClipLoadCase 'pageThenStale' 'pageError=True providerError=True stale=True' $false
 "PASS $cases synthetic main-window action cases"

@@ -118,6 +118,31 @@ and verifies a second clean exit. C07 uses persistent pending and saved UI state
 plus the read-only preference and actual shortcut action. Its previous intermittent
 timeout did not identify the failing control. Run both drivers again on each image.
 
+## Empty baseline and restart observations
+
+On c18d0cf, a hosted x64 compatibility run on Windows 11 ARM64 missed the
+first copy with an initial sequence of zero. A prefilled comparison passed.
+The fake port reproduces the dropped first change. Recheck a fresh empty VM,
+an unavailable clipboard and a prefilled VM separately. Do not write anything
+to manufacture a zero sequence. See the [baseline rules](../privacy/data-flow.md).
+
+One Server 2022 run stopped during the first history check on restart. Later
+comparisons passed. The reported line alone cannot distinguish a visible page
+error from a provider exception or establish data loss. In Tauri 2.13.1 setup
+creates configured WebViews before the application hook registers Runtime.
+The Windows state and search handlers now wait asynchronously for registration
+when needed. The startup test queues both reads from both windows across two
+initializations. This closes an ordering gap. The cause of the hosted failure
+remains unconfirmed.
+
+The UI withholds results until the first window acknowledgement succeeds.
+Failures use fixed initialization, state, search or acknowledgement labels.
+The VM driver distinguishes these from a missing UIA root or a provider error.
+Only a stale element during observation permits reacquisition. Seeing a page
+error fails the run even if the provider subsequently disconnects. Repeat the
+full restart, foreground, empty history, recycle count, preferences and clean
+exit checks on both hosted images with both query drivers.
+
 ## Dependency and privacy review
 
 The first native build failure was a missing MSVC linker. After providing the x64 C++ tools,

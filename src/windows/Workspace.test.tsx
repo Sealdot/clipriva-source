@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "./Workspace";
 
@@ -153,6 +153,51 @@ describe("Windows preview", () => {
     expect(bridge.mock.calls.filter(([name]) => name === "win_cleanup")).toEqual([
       ["win_cleanup", { action: "clear", id: "" }],
     ]);
+  });
+  it.each([
+    ["win_state", "startup", "本地服务初始化失败"],
+    ["win_state", "synthetic private detail", "采集状态读取失败"],
+    ["win_search", "synthetic private detail", "历史查询失败"],
+    ["win_control", "synthetic private detail", "窗口就绪确认失败"],
+  ])("C06 keeps a failed %s inert until manual retry (%s)", async (failed, cause, label) => {
+    let fail = true;
+    bridge.mockImplementation(async (command) => {
+      if (fail && command === failed) throw new Error(cause);
+      if (command === "win_state") return state;
+      if (command === "win_search") return [];
+    });
+    if (cause === "startup") bridge.mockRejectedValueOnce(cause);
+    render(<Workspace quick={false} />);
+    expect(await screen.findByRole("heading", { name: label })).toBeVisible();
+    expect(screen.getByText("本地数据读取失败，请重试")).toBeVisible();
+    expect(screen.queryByText(/synthetic private detail/)).toBeNull();
+    expect(screen.queryByText("暂无剪贴历史")).toBeNull();
+    expect(bridge.mock.calls.filter(([command]) => command === failed)).toHaveLength(1);
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("暂无剪贴历史")).toBeVisible();
+    expect(bridge.mock.calls.filter(([command]) => command === failed)).toHaveLength(2);
+    expect(screen.queryByText(label)).toBeNull();
+  });
+  it("C06 both windows wait for acknowledgement and ignore superseded startup rows", async () => {
+    const acks: (() => void)[] = [];
+    bridge.mockImplementation(async (command, args) => {
+      if (command === "win_state") return state;
+      if (command === "win_search") return (args as { query: string }).query ? [] : samples;
+      if (command === "win_control") return new Promise<void>((done) => acks.push(done));
+    });
+    render(<Workspace quick={false} />);
+    render(<Workspace quick />);
+    await waitFor(() => expect(acks).toHaveLength(2));
+    expect(screen.queryByText("蓝色笔记 12")).toBeNull();
+    fireEvent.change(screen.getAllByRole("textbox")[0] as HTMLElement, { target: { value: "新" } });
+    await act(async () => {
+      for (const done of acks.splice(0)) done();
+    });
+    await screen.findByText("没有匹配的记录");
+    expect(screen.getAllByText("蓝色笔记 12")).toHaveLength(1);
+    expect(screen.getByRole("region", { name: "快速搜索，2 条" })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "匹配结果，2 条" })).toBeNull();
   });
 
   it("C07 still opens Quick Paste and offers a new key after conflict", async () => {

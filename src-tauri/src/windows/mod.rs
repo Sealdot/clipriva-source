@@ -12,7 +12,12 @@ use crate::{
 use clipboard::Native;
 use commands::*;
 use instance::Launch;
-use std::{fs::File, sync::Mutex, thread, time::Duration};
+use std::{
+    fs::File,
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -21,6 +26,23 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+// Tauri creates configured WebViews before calling setup. A page can request
+// state and rows while setup still needs the main HWND and shortcut manager.
+// Queue these reads asynchronously without blocking the window thread.
+struct Startup(Arc<tauri::async_runtime::Mutex<()>>);
+
+impl Startup {
+    fn pending() -> (Self, impl FnOnce()) {
+        let gate = Arc::new(tauri::async_runtime::Mutex::new(()));
+        let guard = gate.clone().try_lock_owned().expect("fresh gate");
+        (Self(gate), move || drop(guard))
+    }
+
+    async fn wait(&self) {
+        drop(self.0.lock().await);
+    }
+}
 
 struct Runtime {
     db: Database,
@@ -148,7 +170,9 @@ pub fn run() {
             config.create = false;
         }
     }
+    let (startup, ready) = Startup::pending();
     let builder = tauri::Builder::default()
+        .manage(startup)
         .manage(quick_focus::Focus::default())
         .on_window_event(move |window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -195,6 +219,7 @@ pub fn run() {
                 keys: Mutex::new(keys),
                 _lock: lock,
             });
+            ready();
             if isolated {
                 // Never let Tauri default to the real WebView2 profile in this mode.
                 let data =
@@ -224,5 +249,33 @@ pub fn run() {
     // Do not print database paths, clipboard values, queries or native errors.
     if builder.run(context).is_err() {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::Startup;
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+
+    #[test]
+    fn both_windows_wait_for_each_new_runtime() {
+        let mut cx = Context::from_waker(Waker::noop());
+        for _ in 0..2 {
+            let (startup, ready) = Startup::pending();
+            // State and search from each WebView before setup, then a late read.
+            let mut early = std::array::from_fn::<_, 4, _>(|_| Box::pin(startup.wait()));
+            for request in &mut early {
+                assert!(request.as_mut().poll(&mut cx).is_pending());
+            }
+            ready();
+            for request in &mut early {
+                assert!(request.as_mut().poll(&mut cx).is_ready());
+            }
+            assert!(pin!(startup.wait()).poll(&mut cx).is_ready());
+        }
     }
 }
