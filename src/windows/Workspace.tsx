@@ -252,8 +252,17 @@ export function Workspace({ quick }: { quick: boolean }) {
   useEffect(() => {
     if (selected >= 0 && loaded) active.current?.scrollIntoView?.({ block: "nearest" });
   }, [selected, loaded]);
+  // Some accessibility edits update the DOM before React observes an event.
+  // An unconfirmed edit must never apply an action to the previous query.
+  function queryIsCurrent() {
+    const value = input.current?.value;
+    if (value === undefined || value === query) return true;
+    search(value);
+    return false;
+  }
   async function copy(row: Row) {
-    if (!loaded || inBin || revision !== generation.current || copying.current) return;
+    if (!loaded || inBin || revision !== generation.current || copying.current || !queryIsCurrent())
+      return;
     copying.current = true;
     await run("win_copy", { id: row.id }, quick ? undefined : "已恢复到剪贴板，请按 Ctrl + V 粘贴");
     copying.current = false;
@@ -264,6 +273,9 @@ export function Workspace({ quick }: { quick: boolean }) {
     if (event.key === "Escape") {
       if (quick) void control("hide");
       else search("");
+    } else if (event.key === "Enter" && !queryIsCurrent()) {
+      event.preventDefault();
+      return;
     } else if (row && loaded && revision === generation.current) {
       if (event.key === "Enter") void copy(row);
       else if (event.key === "ArrowDown") setSelected(Math.min(rows.length - 1, selected + 1));
@@ -382,7 +394,13 @@ export function Workspace({ quick }: { quick: boolean }) {
                   aria-label="搜索历史"
                   placeholder={quick ? "快速搜索剪贴历史" : "搜索文本…"}
                   onKeyDown={keydown}
-                  onChange={(e) => search(e.target.value)}
+                  onInput={(e) => search(e.currentTarget.value)}
+                  onChange={(e) => {
+                    // React dispatches onChange for native input events too.
+                    if (e.nativeEvent.type === "change" && e.currentTarget.value !== query) {
+                      search(e.currentTarget.value);
+                    }
+                  }}
                 />
                 {query && (
                   <button
@@ -437,7 +455,17 @@ export function Workspace({ quick }: { quick: boolean }) {
                 </button>
               </div>
             )}
-            <div className="results" aria-busy={phase === "loading"}>
+            <section
+              className="results"
+              aria-label={
+                loaded
+                  ? `${query ? "匹配结果" : labels[view]}，${rows.length} 条`
+                  : phase === "error"
+                    ? "读取失败"
+                    : "正在读取"
+              }
+              aria-busy={phase === "loading"}
+            >
               {loaded && rows.length === 0 && (
                 <div className="empty">
                   {inBin ? <Trash2 /> : <ClipboardList />}
@@ -490,7 +518,12 @@ export function Workspace({ quick }: { quick: boolean }) {
                       <RotateCcw />
                     </button>
                   ) : (
-                    <button type="button" aria-label="恢复到剪贴板" onClick={() => copy(row)}>
+                    <button
+                      type="button"
+                      aria-label="恢复到剪贴板"
+                      title="恢复到剪贴板"
+                      onClick={() => copy(row)}
+                    >
                       <Copy />
                     </button>
                   )}
@@ -509,7 +542,7 @@ export function Workspace({ quick }: { quick: boolean }) {
                   )}
                 </article>
               ))}
-            </div>
+            </section>
           </>
         )}
         <footer>

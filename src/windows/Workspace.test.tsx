@@ -38,15 +38,65 @@ describe("Windows preview", () => {
     render(<Workspace quick />);
     const input = screen.getByRole("textbox");
     await screen.findByText(samples[1]?.text ?? "");
+    expect(screen.getByRole("region", { name: "快速搜索，2 条" })).toBeInTheDocument();
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
     expect(bridge).not.toHaveBeenCalledWith("win_copy", expect.anything());
-    fireEvent.change(input, { target: { value: "纸船" } });
+    fireEvent.input(input, { target: { value: "纸船" } });
     await screen.findByText(samples[0]?.text ?? "");
+    expect(screen.getByRole("region", { name: "匹配结果，1 条" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "恢复到剪贴板" })).toBeEnabled();
+    expect(screen.queryByText("蓝色笔记 12")).toBeNull();
+    expect(bridge).toHaveBeenCalledWith("win_search", { view: "quick", query: "纸船", offset: 0 });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(bridge).toHaveBeenCalledWith("win_copy", { id: "0" }));
     expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
   });
+  it("C01 waits for React to observe a programmatic input event before copying", async () => {
+    render(<Workspace quick />);
+    const input = screen.getByRole<HTMLInputElement>("textbox");
+    await screen.findByText("蓝色笔记 12");
+    expect(screen.getAllByRole("button", { name: "恢复到剪贴板" })).toHaveLength(2);
+    // An automation client can update the DOM value tracker before input.
+    // fireEvent.change alone bypasses this particular React failure mode.
+    input.value = "笔记";
+    fireEvent.input(input);
+    await waitFor(() =>
+      expect(bridge).toHaveBeenCalledWith("win_search", {
+        view: "quick",
+        query: "笔记",
+        offset: 0,
+      }),
+    );
+    expect(await screen.findByText("蓝色笔记 12")).toBeInTheDocument();
+    expect(screen.queryByText("橙色纸船 07")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "恢复到剪贴板" })).toHaveLength(1);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(bridge).toHaveBeenCalledWith("win_copy", { id: "1" });
+  });
+
+  it.each(["Enter", "button", "row"])(
+    "blocks %s on a DOM-only edit until the query is refreshed",
+    async (action) => {
+      render(<Workspace quick />);
+      const input = screen.getByRole<HTMLInputElement>("textbox");
+      const first = await screen.findByText("橙色纸船 07");
+      input.value = "笔记";
+      if (action === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+      else if (action === "row") fireEvent.click(first);
+      else
+        fireEvent.click(screen.getAllByRole("button", { name: "恢复到剪贴板" })[0] as HTMLElement);
+      expect(bridge).not.toHaveBeenCalledWith("win_copy", expect.anything());
+      await waitFor(() =>
+        expect(bridge).toHaveBeenCalledWith("win_search", {
+          view: "quick",
+          query: "笔记",
+          offset: 0,
+        }),
+      );
+    },
+  );
+
   it("allows explicit keyboard selection and Escape without a write", async () => {
     render(<Workspace quick />);
     const input = screen.getByRole("textbox");

@@ -34,6 +34,13 @@ struct Runtime {
     _lock: Option<File>,
 }
 
+// Exercise the production command's query and serialized row shape without
+// constructing an AppHandle or accessing the native clipboard in unit tests.
+#[cfg(test)]
+pub(crate) fn quick_rows_for_test(db: &Database, query: &str) -> serde_json::Value {
+    serde_json::to_value(search_rows(db, "quick", query, 0).unwrap()).unwrap()
+}
+
 struct PauseItem(MenuItem<Wry>);
 
 fn refresh(app: &AppHandle) {

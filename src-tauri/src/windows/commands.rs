@@ -86,16 +86,24 @@ pub(super) async fn win_search(
     query: String,
     offset: u32,
 ) -> Result<Vec<Row>> {
+    search_rows(&state.db, &view, &query, offset)
+}
+
+pub(super) fn search_rows(
+    db: &crate::db::Database,
+    view: &str,
+    query: &str,
+    offset: u32,
+) -> Result<Vec<Row>> {
     if query.len() > 2048 {
         return Err("invalid");
     }
-    let db = &state.db;
-    match view.as_str() {
+    match view {
         "history" => db
-            .list(&query, false, 50, offset)
+            .list(query, false, 50, offset)
             .map(|v| v.into_iter().map(Row::from).collect()),
         "quick" => db
-            .quick_paste_search(&query, false, 20, offset)
+            .quick_paste_search(query, false, 20, offset)
             .map(|v| v.into_iter().map(|r| r.item.into()).collect()),
         "bin" => db
             .recycle_bin_items(500)

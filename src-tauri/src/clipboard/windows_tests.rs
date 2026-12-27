@@ -73,12 +73,24 @@ fn c01_search_restore_once_no_recapture() {
         port.copy(value);
         tick(&mut m, &db, &port);
     }
-    let matches = db.quick_paste_search("纸船", false, 20, 0).unwrap();
-    assert_eq!(matches.len(), 1);
-    m.restore(&db, &port, &matches[0].item.id).unwrap();
+    use crate::windows::quick_rows_for_test;
+    let before = quick_rows_for_test(&db, "");
+    assert_eq!(before.as_array().unwrap().len(), 2);
+    let matching = quick_rows_for_test(&db, "纸船");
+    assert_eq!(matching.as_array().unwrap().len(), 1);
+    let row = &matching[0];
+    assert!(row["text"] == "橙色纸船 07");
+    assert!(crate::clock::parse_utc(row["time"].as_str().unwrap()).is_some());
+    assert_eq!(row["uses"], 0);
+    let id = row["id"].as_str().unwrap();
+    m.restore(&db, &port, id).unwrap();
     assert!(*port.value.borrow() == "橙色纸船 07");
     tick(&mut m, &db, &port);
     assert_eq!((port.reads.get(), port.writes.get()), (2, 1));
+    let after = quick_rows_for_test(&db, "纸船");
+    assert_eq!(after.as_array().unwrap().len(), 1);
+    assert!(after[0]["id"] == id);
+    assert_eq!(after[0]["uses"], 1);
     assert_eq!(db.list("", false, 50, 0).unwrap().len(), 2);
 }
 
