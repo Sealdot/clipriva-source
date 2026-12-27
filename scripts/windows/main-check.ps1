@@ -57,6 +57,32 @@ function Wait-ClipObservation([scriptblock]$Observe) {
   }
 }
 
+# Read only after the popup has closed. The caller supplies the only clipboard
+# access, inside the disposable VM guard. Never repeat the Enter action.
+function Wait-ClipExactText([string]$Expected, [scriptblock]$ReadText) {
+  $attempt = @{ busy=0 }
+  Wait-ClipCondition {
+    try {
+      $observed = & $ReadText
+    } catch {
+      $errorInfo = $_.Exception.GetBaseException()
+      if ($errorInfo -isnot [Runtime.InteropServices.ExternalException] -or
+          $errorInfo.HResult -ne 0x800401D0) {
+        $script:detail = "busyReads=$($attempt.busy) readError=True"
+        throw 'Unexpected readback error'
+      }
+      $attempt.busy++
+      $script:detail = "busyReads=$($attempt.busy)"
+      if ($attempt.busy -ge 6) { throw 'Readback still busy' }
+      return $false
+    }
+    $exact = $observed -is [string] -and [string]::Equals($observed,$Expected,[StringComparison]::Ordinal)
+    $script:detail = "busyReads=$($attempt.busy) exact=$exact"
+    if (!$exact) { throw 'Readback mismatch' }
+    return $true
+  }
+}
+
 function Get-ClipReadyButton([string]$Name) {
   $button = Read-ClipButton $Name
   $script:detail = "matches=$($button.Matches) enabled=$($button.Enabled) visible=$($button.Visible)"

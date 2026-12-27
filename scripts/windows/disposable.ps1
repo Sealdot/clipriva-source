@@ -516,13 +516,15 @@ try {
   $stage = "C01 $QueryDriver unique match"
   Wait-ClipQuick 1
   Write-Output "C01 filtered $QueryDriver invalidated=$invalidated $detail"
-  $stage = 'C01 focused Enter and exact readback'
+  $stage = 'C01 focused Enter'
   if ($null -eq (Get-ClipQuickField 1)) { throw 'Quick window changed before Enter' }
   Send-ClipTestKey '{ENTER}'
   $enterSent = $true
-  Wait-ClipCondition { [Windows.Forms.Clipboard]::GetText() -ceq $first }
   $stage = 'C01 popup dismissed after restore'
   Wait-ClipCondition { ![QAClip]::Visible($script:window) }
+  $stage = 'C01 exact readback after dismissal'
+  Wait-ClipExactText $first { [Windows.Forms.Clipboard]::GetText() }
+  Write-Output "$stage $detail"
   $script:window = $script:main
   $stage = 'C01 stable history and single use'
   Start-Sleep -Seconds 1

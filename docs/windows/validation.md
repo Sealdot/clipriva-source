@@ -47,6 +47,12 @@ restore actions are distinct checks. The revised test verifies the fixtures, the
 two-to-one action transition, exact readback, usage and occurrence counts. A failed
 or unexecuted driver remains unverified even if another path passes.
 
+On c18d0cf one readback raced the Windows clipboard owner after Enter. The
+disposable driver now waits for dismissal, then compares the exact text using
+ordinal equality. Only an external error with CLIPBRD_E_CANT_OPEN (0x800401D0)
+permits another read, up to six attempts. A different result, other exception or
+timeout fails. Enter is never replayed. The database assertions are independent.
+
 On fa435ad, the hosted isolated launches succeeded. The disposable checks stopped
 **before input** on both Server images. In the instrumented comparison the quick
 window already had a focused input and two actions. After a redundant UIA SetFocus,

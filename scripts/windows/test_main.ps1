@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $stage = 'test'
 $invalidated = 0
 function Wait-ClipCondition([scriptblock]$Condition) {
-  for ($i=0; $i -lt 3; $i++) { if (& $Condition) { return } }
+  for ($i=0; $i -lt 8; $i++) { if (& $Condition) { return } }
   throw 'Timed out'
 }
 function Assert-ClipForeground { if (!$foreground) { throw 'Inactive' } }
@@ -126,5 +126,38 @@ foreach ($mode in 'normal','already','missing','unfocused','replaced','inactive'
   if ($ok -ne $expected -or $keyCalls -ne [int]$expected -or $focusCalls -gt 1 -or
       ($mode -in 'already','inactive','missing' -and $focusCalls)) { throw "Unexpected selector action $mode" }
   $cases++
+}
+function Test-ClipReadback([int]$Busy, [string]$Mode, [int]$ExpectedReads, [bool]$Success) {
+  $script:readCount = 0
+  $fixture = "synthetic-é"
+  try {
+    Wait-ClipExactText $fixture {
+      $script:readCount++
+      if ($readCount -le $Busy) {
+        throw [Runtime.InteropServices.ExternalException]::new('synthetic',0x800401D0)
+      }
+      switch ($Mode) {
+        'other' { throw [Runtime.InteropServices.ExternalException]::new('synthetic',0x80004005) }
+        'type' { throw [Exception]::new('synthetic') }
+        'different' { return 'synthetic-other' }
+        'normalized' { return "synthetic-e$([char]0x301)" }
+        'missing' { return }
+        'exact' { return $fixture }
+      }
+    }
+    $ok = $true
+  } catch {
+    if ($_.Exception.Message -match 'synthetic') { throw 'Leaked reader detail' }
+    $ok = $false
+  }
+  if ($readCount -ne $ExpectedReads) { throw 'Unexpected read attempts' }
+  Assert-ClipState $Success $ok
+}
+Test-ClipReadback 0 exact 1 $true
+Test-ClipReadback 2 exact 3 $true
+Test-ClipReadback 5 exact 6 $true
+Test-ClipReadback 6 exact 6 $false
+foreach ($kind in 'other','type','different','normalized','missing') {
+  Test-ClipReadback 1 $kind 2 $false
 }
 "PASS $cases synthetic main-window action cases"
