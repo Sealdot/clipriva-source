@@ -154,14 +154,13 @@ pub fn run() {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if window.label() == "quick-paste" {
-                    quick_focus::invalidate(window.app_handle());
+                    quick_focus::hide(window);
+                } else {
+                    let _ = window.hide();
                 }
-                let _ = window.hide();
             }
-            tauri::WindowEvent::Focused(focused)
-                if !isolated && window.label() == "quick-paste" =>
-            {
-                quick_focus::changed(window, *focused);
+            tauri::WindowEvent::Focused(false) if !isolated && window.label() == "quick-paste" => {
+                quick_focus::blur(window);
             }
             _ => {}
         })

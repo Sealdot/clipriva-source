@@ -54,7 +54,7 @@ foreground ownership changed and the top-level tree lost its descendants, while 
 previously obtained document still reported two actions. This observation alone
 cannot establish that the window hid, the data disappeared or either driver ran.
 
-The app emits the open event, shows the quick window and requests focus. React clears
+After native focus verification, the app emits the open event. React clears
 the query, refreshes results and focuses the field on the next frame. Only the quick
 window hides on focus loss. The test waits for that normal sequence. Each observation
 checks the process, unique configured quick title, top-level handle, visibility and
@@ -71,11 +71,20 @@ On 075432b, both hosted images passed the initial focus check and Unicode restor
 ValuePattern input was followed by a hidden window before Enter. The timing alone
 does not identify the cause. The Windows runtime now distinguishes WebView focus
 events from loss of the native foreground. A different or unknown foreground
-dismisses Quick Paste immediately. For a transfer inside the foreground window it
-rechecks native keyboard focus after 80 ms. Until WebView focus returns it continues
-to check ownership only while that popup is visible. Hiding or reopening invalidates
-older callbacks. The checks cannot activate or reopen a window. Recheck both input
-drivers and real outside clicks in isolated sessions.
+dismisses Quick Paste. For a transfer inside the foreground window it rechecks
+native keyboard focus after 80 ms.
+
+On 1b9ab9c both input drivers restored the selected fixture. In a separate hosted
+Windows 11 ARM64 compatibility run the popup stayed visible without ever confirming
+foreground ownership. This did not exercise switching away after a successful open.
+The Windows guard now starts with each open. It hides the WebView before showing
+the host, requests the foreground at most once, then verifies the foreground, active
+window and keyboard focus before revealing history. It can move focus from its
+active host into the child. A visible popup keeps one pending check even if no blur
+arrives. Close, Escape, restore and reopening invalidate previous checks. No timer
+activates a top-level window. Isolated smoke skips this interactive path. Recheck
+denied activation, both input drivers, lock screen and switching away separately
+on fresh interactive VMs.
 
 The same candidate could exit 101 on duplicate launch. Tauri 2.13.1 panics when its
 setup hook returns an error. Reserve the original local profile before Tauri startup

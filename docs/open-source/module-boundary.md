@@ -7,8 +7,10 @@ They reuse shared classification, capture policy, database migrations, search an
 Only history, recycle, explicit restoration, preferences and local window commands are registered.
 Webviews have event listen/unlisten permissions only. The Win32 adapter owns clipboard and
 optional process-name access. The Windows startup guard owns the profile lock. The separate
-native Quick Paste guard checks window and focus ownership on blur. It can dismiss the popup
-without activating a window, simulating input or exposing OS handles through IPC.
+native Quick Paste guard checks window and focus ownership on open and while visible.
+A user request may ask Windows for the foreground once. The guard hides the WebView until
+ownership is confirmed and never retries activation, simulates input or exposes OS handles
+through IPC.
 The automation server/CLI, local peer service, macOS OCR, direct
 paste, login plugin and clipboard plugin are outside the Windows runtime. Dormant shared schema
 tables and pure helpers do not enable those features. See [validation](../windows/validation.md).

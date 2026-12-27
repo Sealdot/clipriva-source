@@ -12,8 +12,9 @@ Plaintext, searchable derivatives, usage metadata, recycle state and preferences
 the per-user Windows preview [data folder](docs/windows/guide.md) without application-level
 encryption. The local policy may retain a reason and timestamp for a rejected value. No raw
 clipboard text enters diagnostic events, tray labels, crash reports sent by the app or logs.
-When Quick Paste loses WebView focus, the app compares its own window with the foreground
-and checks keyboard focus within its own GUI thread. These transient handles stay in memory.
+From each Quick Paste opening until dismissal, the app compares its own window with the
+foreground and checks keyboard focus within its own GUI thread. The history surface stays
+hidden during initial activation. These transient handles stay in memory.
 No other window's title, process name or input is collected by the focus check.
 
 The WebView receives bounded history previews. Restoring writes text to the system clipboard,

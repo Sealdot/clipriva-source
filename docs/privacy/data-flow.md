@@ -3,9 +3,11 @@
 ## Windows 11 preview
 
 An exclusive file handle reserves the local profile before Tauri startup. A duplicate returns
-without initializing SQLite or the clipboard monitor. During a Quick Paste blur, the native
-runtime checks only whether the foreground and keyboard focus still belong to the visible
-popup. Window handles and focus state are transient and never cross the WebView boundary.
+without initializing SQLite or the clipboard monitor. At each Quick Paste opening the native
+runtime hides the child WebView until it confirms foreground and keyboard focus ownership.
+It checks again while the popup is visible, even if no WebView blur arrives. An unavailable
+or foreign foreground dismisses the popup. Checks stop on dismissal. Window handles and
+focus state are transient and never cross the WebView boundary.
 
 Consent and pause state in local preferences gate a sequence-number baseline. A background
 poll checks for changes. Under an open clipboard, consult optional owner exclusions before

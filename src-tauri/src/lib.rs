@@ -36,7 +36,7 @@ mod tray;
 #[cfg(not(windows))]
 use std::sync::Arc;
 
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 use tauri::Emitter;
 use tauri::Manager;
 #[cfg(desktop)]
@@ -51,20 +51,20 @@ use crate::db::Database;
 #[cfg(not(windows))]
 use crate::state::AppState;
 
-#[cfg(desktop)]
+#[cfg(all(desktop, windows))]
+pub(crate) use windows::quick_focus::toggle as toggle_quick_paste_window;
+
+#[cfg(all(desktop, not(windows)))]
 pub(crate) fn toggle_quick_paste_window(app: &tauri::AppHandle) {
     let Some(window) = app.get_webview_window("quick-paste") else {
         return;
     };
 
-    #[cfg(windows)]
-    windows::quick_focus::invalidate(app);
     if window.is_visible().unwrap_or(false) {
         let _ = window.hide();
         return;
     }
 
-    #[cfg(not(windows))]
     if let Some(state) = app.try_state::<quick_paste::QuickPasteState>() {
         state.remember_frontmost_application();
     }
@@ -143,8 +143,15 @@ pub(crate) fn reveal_main_window(app: &tauri::AppHandle) {
     if window.is_minimized().unwrap_or(false) {
         let _ = window.unminimize();
     }
-    let _ = window.show();
-    let _ = window.set_focus();
+    #[cfg(windows)]
+    if window.show().is_ok() {
+        windows::quick_focus::request_foreground(&window.as_ref().window());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
 }
 
 #[cfg(not(windows))]

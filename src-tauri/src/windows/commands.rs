@@ -127,14 +127,12 @@ pub(super) fn win_control(
                 .map_err(|_| "window")?;
         }
         "ready" => {}
-        "hide" => {
-            if window.label() == "quick-paste" {
-                super::quick_focus::invalidate(&app);
-            }
-            window.hide().map_err(|_| "window")?;
+        "hide" if window.label() == "quick-paste" => {
+            super::quick_focus::dismiss(&window, super::quick_focus::ticket(&app))?;
         }
-        "quick" => crate::toggle_quick_paste_window(&app),
-        "main" => crate::reveal_main_window(&app),
+        "hide" => window.hide().map_err(|_| "window")?,
+        "quick" if !state.isolated => crate::toggle_quick_paste_window(&app),
+        "main" if !state.isolated => crate::reveal_main_window(&app),
         "quit" => app.exit(0),
         _ => return Err("invalid"),
     }
@@ -272,14 +270,14 @@ pub(super) async fn win_copy(
     if state.isolated {
         return Err("isolated");
     }
+    let opening = super::quick_focus::ticket(&app);
     state
         .capture
         .lock()
         .map_err(|_| "busy")?
         .restore(&state.db, &state.port, &id)?;
     if window.label() == "quick-paste" {
-        super::quick_focus::invalidate(&app);
-        let _ = window.hide();
+        let _ = super::quick_focus::dismiss(&window, opening);
     }
     refresh(&app);
     Ok(())
