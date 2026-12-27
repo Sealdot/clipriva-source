@@ -36,6 +36,8 @@ if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expected) { throw 'ZIP m
 $clean = Join-Path $job '解压 复验'
 Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
 $exe = Join-Path $clean ClipRiva.exe
+# Default on the local validation machine. For a dedicated hosted VM use
+# the explicit VM command in step 2 below instead, chosen before launching.
 ./scripts/windows/smoke.ps1 -Exe $exe
 git status --porcelain
 ```
@@ -73,6 +75,17 @@ Compiler, SDK, Rust toolchain packaging, compression and OS differences can chan
    switches desktops and requires both windows to acknowledge a native status and SQLite
    search round trip. The dedicated smoke mode disables capture, writes, tray and hotkeys
    independently of desktop isolation. A different desktop alone shares clipboard resources.
+   On a **fresh, dedicated GitHub-hosted Windows x64 VM only**, select the following
+   path up front to launch in that VM's interactive session. It uses Process.Start
+   instead of a private desktop, retains isolated mode and checks for a fresh profile.
+   Neither path retries the other. Record failures separately. An early exit (including
+   zero), missing ready window or failed test stop is a failure.
+
+```powershell
+pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
+if ($LASTEXITCODE) { throw 'Hosted isolated startup failed' }
+```
+
 3. **Only on a disposable GitHub-hosted Windows VM with its own interactive session**,
    after the smoke process has exited, run the following in the same job. This replaces
    the VM clipboard, reserves a key, uses UI Automation and exercises keyboard input only
@@ -84,6 +97,14 @@ Compiler, SDK, Rust toolchain packaging, compression and OS differences can chan
 pwsh -NoProfile -STA -File scripts/windows/disposable.ps1 -Exe $exe -DisposableGitHubRunner
 if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
 ```
+
+   The default driver sends only the fixed Unicode search fixture to the focused search
+   input. In a **second fresh job**, append `-QueryDriver ValuePattern` to the disposable
+   command to exercise the original UI Automation edit. Both drivers require two live
+   actions, one match after filtering, focused Enter, exact clipboard readback, one use
+   and no extra occurrence. There is no fallback between drivers. Compare the stage,
+   input, focus, clear action, region, load/error and button counts without logging text.
+   A passing Unicode test cannot certify the ValuePattern path or a Chinese IME.
 
 4. On a disposable Windows 11 session also check the tray open, pause, resume and exit
    actions, key conflict messages, IME composition, brokered owner exclusions, offline

@@ -9,7 +9,7 @@ that exact commit. Re-run [the build and release checklist](build.md) after merg
 
 | Case | Evidence | Scope |
 | --- | --- | --- |
-| C01 | Rust fake + SQLite and React | Two captures, search by Chinese substring, Enter restores one selected ID, no repeated read or simulated paste |
+| C01 | Rust fake + SQLite and React | Two captures, serialized Quick Paste results, Chinese substring, one selected ID, one write, no repeated read or simulated paste |
 | C02 | Rust fake + SQLite | Pre-consent, pending probe, pause, resume, next copy and unchanged baseline |
 | C03 | Rust fake + SQLite | Synthetic secret blocked before history, search and diagnostic export, content-free status |
 | C04 | Rust fake + SQLite | Normalized exclusions, denied and unknown owners, skip notice and no owner saved on an allowed record |
@@ -20,7 +20,10 @@ that exact commit. Re-run [the build and release checklist](build.md) after merg
 The search regression suite controls IPC completion order. It covers reopening with the
 same or a cleared query, typing, clearing, history changes, pagination and late errors.
 Row, icon and keyboard actions are unavailable until the current request succeeds.
-Recovery, composition and Escape use synthetic events. The package tests simulate
+A native input event after a programmatic value change must reach search even if React's
+change tracker already saw the value. With only a DOM mutation and no event, the next
+copy intent refreshes the query and cannot restore the previous selection. These are
+synthetic DOM regressions. Recovery, composition and Escape use synthetic events. The package tests simulate
 HTTP 503 and timeouts, recovery, permanent failures and corrupted notices or cache entries.
 
 The native smoke test uses real Tauri, WebView2 and SQLite with isolated storage.
@@ -28,6 +31,21 @@ It cannot verify the shell tray, actual OS clipboard, process attribution, key c
 IME interaction, long-running idle behavior, OS network policy or focus changes in a real
 session. The disposable script covers selected OS cases. An unexecuted script is never
 a pass. No real user clipboard or library is a test fixture.
+
+## Hosted runner observations
+
+On the e8b0cc2 candidate, hosted Server 2022 and 2025 exited with code 101 on the
+private desktop launch. The same package in isolated mode acknowledged both windows
+in their interactive VM sessions on ASCII and Chinese/space paths. The comparisons
+do not identify the cause. Keep local private-desktop results separate from the
+explicit hosted launch in [the build guide](build.md).
+
+With the same candidate, the disposable scenario reached two active SQLite rows,
+then timed out before Enter. The input value and focus alone did not establish a
+successful search. A field edit, a React update, a completed query and accessible
+restore actions are distinct checks. The revised test verifies the fixtures, the
+two-to-one action transition, exact readback, usage and occurrence counts. A failed
+or unexecuted driver remains unverified even if another path passes.
 
 ## Dependency and privacy review
 
