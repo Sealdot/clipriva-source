@@ -1,4 +1,4 @@
-name: Observe UI control counts after the initial Quick Paste check
+name: Compare the WebView document and window control counts before and after focus
 on:
   push:
     branches: [codex/verify-windows-fa435ad]
@@ -61,7 +61,7 @@ jobs:
           }
           if (!$version) { throw 'WebView2 required' }
           "Verified WebView2 runtime version: $version"
-      - name: Observe only counts and known fixture flags after a failed assertion
+      - name: Check the window and document on both sides of the UI Automation focus request
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -75,6 +75,41 @@ jobs:
           $normal = [IO.File]::ReadAllText((Resolve-Path 'scripts/windows/disposable.ps1')).Replace("`r`n","`n")
           $marker = '  $line = $_.InvocationInfo.ScriptLineNumber'
           if ([regex]::Matches($normal,[regex]::Escape($marker)).Count -ne 1) { throw 'Unexpected diagnostic hook' }
+          $focusHook = '  $inputBox.SetFocus()'
+          if ([regex]::Matches($normal,[regex]::Escape($focusHook)).Count -ne 1) { throw 'Unexpected focus hook' }
+          $observe = @'
+            function Measure-QuickFocus([string]$tag) {
+              Assert-ClipOwner $script:window
+              $focused = $inputBox.Current.HasKeyboardFocus
+              $hidden = $inputBox.Current.IsOffscreen
+              $foreground = [QAClip]::GetForegroundWindow() -eq $script:window
+              $top = [Windows.Automation.AutomationElement]::FromHandle($script:window)
+              $quick = $top.Current.Name -ceq 'ClipRiva 快速搜索'
+              $tree = [Windows.Automation.TreeScope]::Descendants
+              $all = [Windows.Automation.Condition]::TrueCondition
+              $restore = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
+              $total = $top.FindAll($tree,$all).Count
+              $actions = $top.FindAll($tree,$restore).Count
+              $doc = -1
+              $within = -1
+              $same = $false
+              $ancestor = $inputBox
+              for ($i=0; $i -lt 20 -and $null -ne $ancestor; $i++) {
+                if ($ancestor.Current.ControlType -eq [Windows.Automation.ControlType]::Document -and $doc -lt 0) {
+                  $doc = $ancestor.FindAll($tree,$all).Count
+                  $within = $ancestor.FindAll($tree,$restore).Count
+                }
+                if ($ancestor.Current.NativeWindowHandle -eq $script:window.ToInt64()) { $same = $true; break }
+                if ($ancestor.Current.ControlType -eq [Windows.Automation.ControlType]::Window) { break }
+                $ancestor = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($ancestor)
+              }
+              Write-Host "QA $tag quickTitle=$quick fg=$foreground focused=$focused hidden=$hidden topCount=$total topActions=$actions documentCount=$doc documentActions=$within ancestorSame=$same"
+            }
+            try { Measure-QuickFocus 'beforeFocus' } catch { Write-Host 'QA beforeFocus unavailable' }
+            $inputBox.SetFocus()
+            try { Measure-QuickFocus 'afterFocus' } catch { Write-Host 'QA afterFocus unavailable' }
+          '@
+          $normal = $normal.Replace($focusHook,$observe)
           $diagnostic = @'
             $original = $_
             $line = $original.InvocationInfo.ScriptLineNumber
@@ -121,6 +156,7 @@ jobs:
                 $owns = $qaOwner -eq $script:child.Id
                 $distinct = $script:window -ne $script:main
                 Write-Host "QA foreground owned=$owns distinct=$distinct"
+                try { Measure-QuickFocus 'failure' } catch { Write-Host 'QA focus detail unavailable' }
                 try { Measure-QAWindow $script:window 'target' } catch { Write-Host 'QA target unavailable' }
                 try { Measure-QAWindow $script:main 'main' } catch { Write-Host 'QA main unavailable' }
               } catch { Write-Host 'QA measurement unavailable' }
