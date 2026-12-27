@@ -1,4 +1,4 @@
-name: Observe the first OS copy transaction following an unavailable initial sequence
+name: Check a single outstanding copy across consent and resume without logging any text
 on:
   push:
     branches: [codex/verify-windows-cbf5db7]
@@ -12,20 +12,23 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  single-transaction:
+  policy-boundary:
     strategy:
       fail-fast: false
       matrix:
         include:
           - image: windows-11-arm
             arch: ARM64
-            writer: native
+            edge: consent
           - image: windows-11-arm
             arch: ARM64
-            writer: forms
-          - image: windows-11-arm
-            arch: ARM64
-            writer: slow
+            edge: resume
+          - image: windows-2025
+            arch: X64
+            edge: consent
+          - image: windows-2025
+            arch: X64
+            edge: resume
     runs-on: ${{ matrix.image }}
     timeout-minutes: 12
     steps:
@@ -79,12 +82,12 @@ jobs:
           # Test the exact x64 executable on a native Server or an ARM64 Windows 11 guest.
           # No key injection. Only synthetic fixtures on an unshared VM are permitted.
           #requires -Version 7.2
-          param([switch]$DisposableGuest,[Parameter(Mandatory)][ValidateSet('native','forms','slow')][string]$Writer,[Parameter(Mandatory)][ValidateSet('fresh','synthetic','unavailable')][string]$Baseline, [ValidateSet('ARM64','X64')][string]$GuestArch,
+          param([switch]$DisposableGuest,[Parameter(Mandatory)][ValidateSet('consent','resume')][string]$Edge, [ValidateSet('ARM64','X64')][string]$GuestArch,
                 [ValidateSet('blocked','normal')][string]$Mode,
                 [ValidatePattern('^[a-f0-9]{64}$')][string]$ZipDigest,
                 [ValidatePattern('^[a-f0-9]{64}$')][string]$ExeDigest)
           $ErrorActionPreference = 'Stop'
-          if ($Baseline -ne 'unavailable' -or $GuestArch -ne 'ARM64' -or !$DisposableGuest -or !$IsWindows -or !$ZipDigest -or !$ExeDigest -or
+          if (!$Edge -or !$DisposableGuest -or !$IsWindows -or !$ZipDigest -or !$ExeDigest -or
               $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
               $env:CANDIDATE -cne 'cbf5db7e870f089b10a4beb538374dd22271199c' -or
@@ -139,7 +142,7 @@ jobs:
             static IntPtr marker;
             public static bool StillHeld() {
               return opened && !closed && !timedOut && marker!=IntPtr.Zero &&
-                Owns(marker,(uint)Environment.ProcessId) && GetOpenClipboardWindow()==marker && GetClipboardSequenceNumber()==0;
+                Owns(marker,(uint)Environment.ProcessId) && GetOpenClipboardWindow()==marker && GetClipboardSequenceNumber()!=0;
             }
             public static bool StartHold(IntPtr w) {
               if (worker!=null || !Owns(w,(uint)Environment.ProcessId) || GetClipboardSequenceNumber()!=0) return false;
@@ -147,7 +150,7 @@ jobs:
               worker=new System.Threading.Thread(() => {
                 opened=OpenClipboard(marker);
                 try {
-                  ready.Set();
+                  if(opened && GetClipboardSequenceNumber()==0 && WriteDisabledSample()) ready.Set();
                   if (opened) timedOut=!finish.Wait(12000);
                 } finally { if (opened) closed=CloseClipboard(); }
               });
@@ -167,45 +170,15 @@ jobs:
             [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr block);
             [DllImport("user32.dll")] static extern bool EmptyClipboard();
             [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format,IntPtr block);
-            static int starts,changes,busyChanges;
-            static readonly System.Threading.ManualResetEventSlim watching=new(false), done=new(false);
-            static System.Threading.Thread watcher;
             public static bool VerifyDenied() {
               if (!StillHeld()) return false;
               if (!OpenClipboard(IntPtr.Zero)) return StillHeld();
               CloseClipboard();
               return false;
             }
-            public static bool Watch() {
-              if (watcher!=null || !closed || timedOut || GetClipboardSequenceNumber()!=0) return false;
-              watcher=new System.Threading.Thread(()=>{
-                uint seq=GetClipboardSequenceNumber();
-                watching.Set();
-                var elapsed=System.Diagnostics.Stopwatch.StartNew();
-                while(!done.IsSet && elapsed.ElapsedMilliseconds<6500) {
-                  uint n=GetClipboardSequenceNumber();
-                  if(n!=seq) {
-                    changes++;
-                    if(GetOpenClipboardWindow()!=IntPtr.Zero) busyChanges++;
-                    seq=n;
-                  }
-                  System.Threading.Thread.Sleep(1);
-                }
-              });
-              watcher.IsBackground=true;
-              watcher.Start();
-              return watching.Wait(1500);
-            }
-            public static int[] StopWatch() {
-              done.Set();
-              if(!watcher.Join(2000)) throw new Exception("Observer still running");
-              return new[]{changes,busyChanges};
-            }
-            // One real copy, after consent, only in the still-empty dedicated guest.
-            // The native writer commits one CF_UNICODETEXT transaction. It never resets a baseline.
-            public static bool SingleOffer(IntPtr w,bool delayed) {
-              if (!closed || timedOut || w!=marker || !Owns(w,(uint)Environment.ProcessId) ||
-                  ++starts!=1 || !EmptySession() || !OpenClipboard(w)) return false;
+            // Write the only synthetic text while collection is disabled and the empty
+            // guest session is held. The worker keeps it open until consent or resume.
+            static bool WriteDisabledSample() {
               IntPtr buffer=IntPtr.Zero;
               try {
                 var data=System.Text.Encoding.Unicode.GetBytes("QA unknown baseline fixture\0");
@@ -216,14 +189,13 @@ jobs:
                 Marshal.Copy(data,0,address,data.Length);
                 GlobalUnlock(buffer);
                 if(GetClipboardSequenceNumber()!=0 || !EmptyClipboard()) return false;
-                if(delayed) System.Threading.Thread.Sleep(950);
+
                 if(SetClipboardData(13,buffer)==IntPtr.Zero) return false;
                 buffer=IntPtr.Zero;
               } finally {
                 if(buffer!=IntPtr.Zero) GlobalFree(buffer);
-                if(!CloseClipboard()) throw new Exception("Cannot release transaction");
               }
-              return GetClipboardSequenceNumber()!=0 && GetClipboardOwner()==w;
+              return GetClipboardSequenceNumber()!=0 && GetClipboardOwner()==marker;
             }
             // Windows' built-in SQLite, read-only and only against the new guest profile.
             [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)]
@@ -272,15 +244,6 @@ jobs:
             delegate bool Visit(IntPtr w, IntPtr data);
             [DllImport("user32.dll")] static extern bool EnumWindows(Visit callback, IntPtr data);
             [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr w,System.Text.StringBuilder title,int length);
-          '@
-          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
-          if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
-          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Verify dedicated guest scenarios
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptBody = @'
             [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr w,System.Text.StringBuilder name,int length);
             [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
             [StructLayout(LayoutKind.Sequential)] struct Entry {
@@ -312,6 +275,15 @@ jobs:
             public static IntPtr Quick(uint pid) => UniqueWindow(pid,false,true);
             public static bool HasHost(uint pid) => UniqueWindow(pid,true)!=IntPtr.Zero;
             public static IntPtr History(uint pid) => UniqueWindow(pid,false);
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
+          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Verify dedicated guest scenarios
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
             // Read only rectangles registered by this test application's tray-icon 0.27 host.
             // https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shell_notifyicongetrect
             public static int[] TrayCenter(uint pid) {
@@ -417,73 +389,50 @@ jobs:
             Wait-GuestCheck { $null -ne (Find-GuestMain '快捷键不可用，点此更改') }
             if (![GuestCheck]::ReleaseDefault()) { throw 'Failed to release chord' }
             $reserved = $false
-            $stage='verify initial state'
+            $stage='establish disabled collection'
             Wait-GuestCheck { $null -ne (Find-GuestMain '启用采集') }
-            $initialZero=[GuestCheck]::GetClipboardSequenceNumber() -eq 0
-            $seq=0
-            if ($Baseline -eq 'synthetic') {
-              $seq=Write-GuestSample 'QA pre-consent private fixture'
-              Start-Sleep -Milliseconds 1300
-            } elseif (!$initialZero -or ![GuestCheck]::EmptySession()) {
-              throw 'Requires a fresh zero-format initial clipboard'
-            }
-            Confirm-GuestRows beforeConsent 0 0
-            Confirm-GuestSequence $seq
-            Write-Host "QA baseline=$Baseline initialZero=$initialZero beforeConsentZero=$($seq -eq 0) trayHost=$([GuestCheck]::HasHost($app.Id))"
-            $stage='consent while baseline is fixed'
-            $holding=$false
-            try {
-              if ($Baseline -eq 'unavailable') {
-                $holding=[GuestCheck]::StartHold($fixture.Handle)
-                if (!$holding) { throw 'No test hold' }
-              }
-              Confirm-GuestSequence $seq
-              if (![GuestCheck]::VerifyDenied()) { throw 'Competing thread not excluded' }
-              Write-Host 'QA normal null handle access demonstrably unavailable'
+            if (![GuestCheck]::EmptySession()) { throw 'Initial sequence and format check failed' }
+            if ($Edge -eq 'resume') {
               Invoke-GuestMain '启用采集'
               Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
-              Confirm-GuestSequence $seq
-              if (!$holding -or ![GuestCheck]::VerifyDenied()) { throw 'Unconfirmed clipboard contention' }
-              Write-Host "QA consent completed held=$holding isolatedThread=True"
-            } finally {
-              if ($holding -and ![GuestCheck]::EndHold()) { throw 'Failed to release test hold' }
+              Invoke-GuestMain '暂停采集'
+              Wait-GuestCheck { $null -ne (Find-GuestMain '恢复采集') }
             }
-            Start-Sleep -Milliseconds 1350
-            Confirm-GuestSequence $seq
-            Confirm-GuestRows afterConsent 0 1
-            if ($Baseline -eq 'unavailable') {
-              $stage='observe one copy transaction'
-              if (![GuestCheck]::Watch()) { throw 'Cannot observe' }
-              try {
-                if ($Writer -eq 'forms') {
-                  $seq=Write-GuestSample 'QA unknown baseline fixture'
-                } else {
-                  if (![GuestCheck]::SingleOffer($fixture.Handle,($Writer -eq 'slow'))) { throw 'Single native write incomplete' }
-                  $seq=[GuestCheck]::GetClipboardSequenceNumber()
-                }
-                Start-Sleep -Milliseconds 1950
-                Confirm-GuestSequence $seq
-              } finally {
-                $counts=[GuestCheck]::StopWatch()
-                Write-Host "QA writer=$Writer sequenceChangesObserved=$($counts[0]) observedOpenChanges=$($counts[1])"
+            Confirm-GuestRows disabled 0 0
+            $stage='single paused or pre-consent write'
+            if (![GuestCheck]::StartHold($fixture.Handle)) { throw 'Writer did not acquire the test clipboard' }
+            try {
+              $pending=[GuestCheck]::GetClipboardSequenceNumber()
+              if (!$pending -or ![GuestCheck]::VerifyDenied() -or ![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID)) {
+                throw 'First payload unavailable'
               }
-              $state=[GuestCheck]::ReadState()
-              $count=Get-GuestActionCount
-              Write-Host "QA first items=$($state[0]) occurrences=$($state[1]) firstExact=$($state[4]) active=$($state[3]) actions=$count"
-              $miss=($count -ne 0 -or $state[0] -ne 0 -or $state[1] -ne 0 -or $state[4] -ne 0)
-              if ($state[3] -ne 1 -or $state[2] -ne 0) { throw 'Unexpected prior state' }
+              Confirm-GuestRows alreadyOffered 0 0
+              Write-Host "QA edge=$Edge preBoundaryOffer=True nonzero=True held=True foreignAccessBlocked=True"
+              $stage='policy boundary during the one outstanding transaction'
+              if ($Edge -eq 'resume') { Invoke-GuestMain '恢复采集' } else { Invoke-GuestMain '启用采集' }
+              Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+              if (![GuestCheck]::VerifyDenied() -or [GuestCheck]::GetClipboardSequenceNumber() -ne $pending) {
+                throw 'Offer changed before release'
+              }
+              Confirm-GuestRows activatedWhileHeld 0 1
+            } finally {
+              if (![GuestCheck]::EndHold()) { throw 'Finalization not confirmed' }
             }
-            $stage='confirm next allowed change'
+            $stage='no second write after policy boundary'
+            $final=[GuestCheck]::GetClipboardSequenceNumber()
+            Start-Sleep -Milliseconds 1950
+            Confirm-GuestSequence $final
+            $r=[GuestCheck]::ReadState()
+            Write-Host "QA edge=$Edge changedOnClose=$($final -ne $pending) items=$($r[0]) events=$($r[1]) oldExact=$($r[4]) actions=$(Get-GuestActionCount)"
+            $unexpected=($r[0] -ne 0 -or $r[1] -ne 0 -or $r[4] -ne 0 -or (Get-GuestActionCount) -ne 0)
             $seq=Write-GuestSample 'QA permitted first guest sample'
             Start-Sleep -Milliseconds 1850
             Confirm-GuestSequence $seq
-            $state=[GuestCheck]::ReadState()
-            Write-Host "QA second items=$($state[0]) occurrences=$($state[1]) firstExact=$($state[4]) secondExact=$($state[2]) active=$($state[3]) actions=$(Get-GuestActionCount)"
-            if ($miss -or $state[4] -ne 0) { throw 'First copy unexpectedly recorded' }
-            Confirm-GuestRows secondAccepted 1 1
-            Start-Sleep -Milliseconds 950
-            Confirm-GuestRows stable 1 1
-            Write-Host "PASS guest $Writer initial change skipped and subsequent sample exact"
+            $r=[GuestCheck]::ReadState()
+            Write-Host "QA edge=$Edge next=True items=$($r[0]) events=$($r[1]) oldExact=$($r[4]) newExact=$($r[2]) actions=$(Get-GuestActionCount)"
+            if ($unexpected -or $r[4] -ne 0) { throw 'Captured a pre-boundary fixture' }
+            Confirm-GuestRows complete 1 1
+            Write-Host "PASS guest $Edge no pre-boundary value, one later copy"
 
           } catch {
             Write-Host "QA incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber)"
@@ -502,7 +451,7 @@ jobs:
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne 'ca8e3c4d6d6eae6e1ca57f190a79c17a3ca1c1d897b99e4e87d46e9ebb9686ca') { throw 'Unexpected guest script' }
-          pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -Baseline unavailable -Writer '${{ matrix.writer }}' -ZipDigest '851760ef5fbdc8f83982656a9651fdae617d9192be27efbe019186b9b13280ce' -ExeDigest '3aed70d85aca443107dc00d4ddfb2bd31de2634f3c0868668bb7f27f75211a7a'
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '9077d424900a933793d78931aaef6c26b3d4459ec2d834576b6c123af8d19890') { throw 'Unexpected guest script' }
+          pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -Edge '${{ matrix.edge }}' -ZipDigest '851760ef5fbdc8f83982656a9651fdae617d9192be27efbe019186b9b13280ce' -ExeDigest '3aed70d85aca443107dc00d4ddfb2bd31de2634f3c0868668bb7f27f75211a7a'
           if ($LASTEXITCODE) { throw 'Independent guest verification incomplete' }
           if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
