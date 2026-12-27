@@ -1,4 +1,4 @@
-name: Check a single outstanding copy across consent and resume without logging any text
+name: Check the popup on Escape, verified foreground transfer and locked isolated VM sessions
 on:
   push:
     branches: [codex/verify-windows-cbf5db7]
@@ -12,23 +12,32 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  policy-boundary:
+  focused-guest:
     strategy:
       fail-fast: false
       matrix:
         include:
           - image: windows-11-arm
             arch: ARM64
-            edge: consent
+            scenario: scroll
+          - image: windows-2025
+            arch: X64
+            scenario: escape
           - image: windows-11-arm
             arch: ARM64
-            edge: resume
+            scenario: escape
           - image: windows-2025
             arch: X64
-            edge: consent
+            scenario: outside
+          - image: windows-11-arm
+            arch: ARM64
+            scenario: outside
           - image: windows-2025
             arch: X64
-            edge: resume
+            scenario: lock
+          - image: windows-11-arm
+            arch: ARM64
+            scenario: lock
     runs-on: ${{ matrix.image }}
     timeout-minutes: 12
     steps:
@@ -80,14 +89,14 @@ jobs:
           $scriptBody = @'
           # Supplemental acceptance only on new, interactive GitHub-hosted VMs.
           # Test the exact x64 executable on a native Server or an ARM64 Windows 11 guest.
-          # No key injection. Only synthetic fixtures on an unshared VM are permitted.
+          # One Escape only to the verified app in an unshared session. No other key input.
           #requires -Version 7.2
-          param([switch]$DisposableGuest,[Parameter(Mandatory)][ValidateSet('consent','resume')][string]$Edge, [ValidateSet('ARM64','X64')][string]$GuestArch,
+          param([switch]$DisposableGuest,[Parameter(Mandatory)][ValidateSet('escape','outside','lock','scroll')][string]$Scenario, [ValidateSet('ARM64','X64')][string]$GuestArch,
                 [ValidateSet('blocked','normal')][string]$Mode,
                 [ValidatePattern('^[a-f0-9]{64}$')][string]$ZipDigest,
                 [ValidatePattern('^[a-f0-9]{64}$')][string]$ExeDigest)
           $ErrorActionPreference = 'Stop'
-          if (!$Edge -or !$DisposableGuest -or !$IsWindows -or !$ZipDigest -or !$ExeDigest -or
+          if (!$DisposableGuest -or !$IsWindows -or !$ZipDigest -or !$ExeDigest -or
               $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
               $env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
               $env:CANDIDATE -cne 'cbf5db7e870f089b10a4beb538374dd22271199c' -or
@@ -121,7 +130,179 @@ jobs:
           Add-Type @"
           using System;
           using System.Runtime.InteropServices;
+          public static class QAClip {
+            // 64-bit Windows guest only. One Escape, only to the verified guest popup.
+            [StructLayout(LayoutKind.Explicit, Size=40)]
+            struct Input {
+              [FieldOffset(0)] public uint type;
+              [FieldOffset(8)] public ushort key;
+              [FieldOffset(12)] public uint flags;
+              [FieldOffset(20)] public uint mouseFlags;
+            }
+            [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] events, int size);
+            [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+            delegate bool EnumProc(IntPtr w, IntPtr param);
+            [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr param);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+            static extern int GetWindowText(IntPtr w, System.Text.StringBuilder text, int size);
+            [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr w, uint flags);
+            [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+            [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
+            public static bool Top(IntPtr w) => w != IntPtr.Zero && GetAncestor(w, 2) == w;
+            public static bool Visible(IntPtr w) => IsWindowVisible(w) && !IsIconic(w);
+            public static bool Active(IntPtr w, uint expected) =>
+              Top(w) && Visible(w) && GetWindowThreadProcessId(w, out uint owner) != 0 &&
+              owner == expected && GetForegroundWindow() == w;
+
+            // Match the configured top-level title only inside this instance. Include
+            // hidden windows in the count so loss of visibility is reported separately.
+            public static int QuickWindows(uint expected, out IntPtr target) {
+              return CountWindows(expected, true, out target);
+            }
+            public static int MainWindows(uint expected, out IntPtr target) {
+              return CountWindows(expected, false, out target);
+            }
+            static int CountWindows(uint expected, bool quick, out IntPtr target) {
+              IntPtr found = IntPtr.Zero;
+              int count = 0;
+              if (!EnumWindows((w, _) => {
+                if (GetWindowThreadProcessId(w, out uint owner) != 0 && owner == expected) {
+                  var title = new System.Text.StringBuilder(64);
+                  GetWindowText(w, title, title.Capacity);
+                  if (quick ? title.ToString() == "ClipRiva 快速搜索" : title.ToString() == "ClipRiva") {
+                    count++; found = w;
+                  }
+                }
+                return true;
+              }, IntPtr.Zero)) throw new Exception("Window enumeration failed");
+              target = count == 1 ? found : IntPtr.Zero;
+              return count;
+            }
+            [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr w,int how);
+            [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+            [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr w);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr w,out uint pid);
+            public static bool Main(IntPtr w, uint expected) =>
+              Top(w) && MainWindows(expected, out IntPtr found) == 1 && found == w;
+            public static void ShowMain(IntPtr w, uint expected) {
+              if (!Main(w, expected)) throw new Exception("Changed main window");
+              if (!IsWindowVisible(w)) ShowWindow(w, 4); // SW_SHOWNOACTIVATE
+            }
+
+            // Dedicated VM only. If Windows declines a normal foreground request,
+            // allow one verified non-client title-bar click. Never click client content.
+            [StructLayout(LayoutKind.Sequential)]
+            struct TitleBar {
+              public uint size;
+              public int left, top, right, bottom;
+              public uint state, reserved, minimize, maximize, help, close;
+            }
+            [StructLayout(LayoutKind.Sequential)] struct Point { public int x, y; }
+            [DllImport("user32.dll")] static extern bool GetTitleBarInfo(IntPtr w, ref TitleBar bar);
+            [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point pt);
+            [DllImport("user32.dll")] static extern bool GetCursorPos(out Point pt);
+            [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+            static extern IntPtr SendMessageTimeout(IntPtr w, uint message, IntPtr wp, IntPtr lp,
+              uint flags, uint timeout, out UIntPtr result);
+            static bool Caption(IntPtr w, uint expected, Point pt) {
+              if (!Main(w,expected) || !Visible(w) || !IsWindowEnabled(w) || WindowFromPoint(pt) != w ||
+                  pt.x < short.MinValue || pt.x > short.MaxValue || pt.y < short.MinValue || pt.y > short.MaxValue)
+                return false;
+              var lp = new IntPtr((pt.x & 65535) | (pt.y << 16));
+              return SendMessageTimeout(w, 0x84, IntPtr.Zero, lp, 3, 300, out UIntPtr hit) != IntPtr.Zero &&
+                hit.ToUInt64() == 2; // WM_NCHITTEST == HTCAPTION
+            }
+            public static int ActivateMain(IntPtr w, uint expected) {
+              if (!Main(w,expected) || !Visible(w) || !IsWindowEnabled(w)) return -1;
+              if (Active(w,expected)) return 0;
+              if (SetForegroundWindow(w) || Active(w,expected)) return 1;
+              var bar = new TitleBar { size = (uint)Marshal.SizeOf<TitleBar>() };
+              if (!GetTitleBarInfo(w, ref bar) || (bar.state & 0x18001) != 0 ||
+                  bar.right <= bar.left || bar.bottom <= bar.top) return -2;
+              var pt = new Point { x=(bar.left+bar.right)/2, y=(bar.top+bar.bottom)/2 };
+              if (!Caption(w,expected,pt) || !SetCursorPos(pt.x,pt.y) ||
+                  !GetCursorPos(out Point now) || now.x != pt.x || now.y != pt.y ||
+                  !Caption(w,expected,now)) return -3;
+              if (Active(w,expected)) return 1;
+              Input[] click = { new Input { mouseFlags=2 }, new Input { mouseFlags=4 } };
+              return SendInput(2,click,Marshal.SizeOf<Input>()) == 2 ? 2 : -4;
+            }
+
+            public static bool Fixture(IntPtr w,uint expected) {
+              if (expected!=Environment.ProcessId || !Top(w) || !Visible(w) ||
+                 GetWindowThreadProcessId(w,out uint owner)==0 || owner!=expected) return false;
+              var name=new System.Text.StringBuilder(64);
+              GetWindowText(w,name,name.Capacity);
+              return name.ToString()=="Synthetic blank guest";
+            }
+            static bool FixtureCaption(IntPtr w, uint expected, Point pt) {
+              if (!Fixture(w,expected) || !Visible(w) || !IsWindowEnabled(w) || WindowFromPoint(pt) != w ||
+                  pt.x < short.MinValue || pt.x > short.MaxValue || pt.y < short.MinValue || pt.y > short.MaxValue)
+                return false;
+              var lp = new IntPtr((pt.x & 65535) | (pt.y << 16));
+              return SendMessageTimeout(w, 0x84, IntPtr.Zero, lp, 3, 300, out UIntPtr hit) != IntPtr.Zero &&
+                hit.ToUInt64() == 2; // WM_NCHITTEST == HTCAPTION
+            }
+            public static int PutFixtureInFront(IntPtr w, uint expected) {
+              if (!Fixture(w,expected) || !Visible(w) || !IsWindowEnabled(w)) return -1;
+              if (Active(w,expected)) return 0;
+              if (SetForegroundWindow(w) || Active(w,expected)) return 1;
+              var bar = new TitleBar { size = (uint)Marshal.SizeOf<TitleBar>() };
+              if (!GetTitleBarInfo(w, ref bar) || (bar.state & 0x18001) != 0 ||
+                  bar.right <= bar.left || bar.bottom <= bar.top) return -2;
+              var pt = new Point { x=(bar.left+bar.right)/2, y=(bar.top+bar.bottom)/2 };
+              if (!FixtureCaption(w,expected,pt)) return -31;
+              if (!SetCursorPos(pt.x,pt.y)) return -32;
+              System.Threading.Thread.Sleep(65);
+              if (!GetCursorPos(out Point now) || now.x!=pt.x || now.y!=pt.y) return -33;
+              if (!FixtureCaption(w,expected,now)) return -34;
+              if (Active(w,expected)) return 1;
+              Input[] click = { new Input { mouseFlags=2 }, new Input { mouseFlags=4 } };
+              return SendInput(2,click,Marshal.SizeOf<Input>()) == 2 ? 2 : -4;
+            }
+            public static bool ActiveQuick(IntPtr w,uint expected) =>
+              QuickWindows(expected,out IntPtr target)==1 && target==w && Active(w,expected);
+            public static bool EscapeQuick(IntPtr w,uint expected) {
+              Input[] events={new Input {type=1,key=27},new Input {type=1,key=27,flags=2}};
+              return ActiveQuick(w,expected) && SendInput(2,events,Marshal.SizeOf<Input>())==2;
+            }
+            [DllImport("user32.dll")] static extern bool LockWorkStation();
+            public static bool RequestGuestLock(IntPtr w,uint expected) {
+              return ActiveQuick(w,expected) && LockWorkStation();
+            }
+          }
           public static class GuestCheck {
+            [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
+            [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+            static extern bool GetUserObjectInformation(IntPtr h, int index, System.Text.StringBuilder info, uint bytes, out uint length);
+            [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint threadId);
+            [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+            static string DesktopName(IntPtr desk) {
+              var name=new System.Text.StringBuilder(256);
+              return desk!=IntPtr.Zero && GetUserObjectInformation(desk,2,name,512,out uint len) ? name.ToString() : "";
+            }
+            public static int InputMatch() {
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
+          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Stage guest assertions 2
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
+              var current=DesktopName(GetThreadDesktop(GetCurrentThreadId()));
+              var d=OpenInputDesktop(0,false,1);
+              if (d==IntPtr.Zero) return -1;
+              try {
+                var input=DesktopName(d);
+                return current.Length==0 || input.Length==0 ? -2 : (input==current ? 1 : 0);
+              } finally { CloseDesktop(d); }
+            }
+            public static bool TrayHost(uint pid) => UniqueWindow(pid,true)!=IntPtr.Zero;
+
             [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
             [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr window);
             [DllImport("user32.dll")] public static extern bool CloseClipboard();
@@ -135,68 +316,6 @@ jobs:
               return empty;
             }
 
-            [DllImport("user32.dll")] static extern IntPtr GetOpenClipboardWindow();
-            static readonly System.Threading.ManualResetEventSlim ready=new(false), finish=new(false);
-            static System.Threading.Thread worker;
-            static volatile bool opened,closed,timedOut;
-            static IntPtr marker;
-            public static bool StillHeld() {
-              return opened && !closed && !timedOut && marker!=IntPtr.Zero &&
-                Owns(marker,(uint)Environment.ProcessId) && GetOpenClipboardWindow()==marker && GetClipboardSequenceNumber()!=0;
-            }
-            public static bool StartHold(IntPtr w) {
-              if (worker!=null || !Owns(w,(uint)Environment.ProcessId) || GetClipboardSequenceNumber()!=0) return false;
-              marker=w;
-              worker=new System.Threading.Thread(() => {
-                opened=OpenClipboard(marker);
-                try {
-                  if(opened && GetClipboardSequenceNumber()==0 && WriteDisabledSample()) ready.Set();
-                  if (opened) timedOut=!finish.Wait(12000);
-                } finally { if (opened) closed=CloseClipboard(); }
-              });
-              worker.IsBackground=true;
-              worker.Start();
-              if (!ready.Wait(2000) || !StillHeld()) { finish.Set(); worker.Join(1500); return false; }
-              return true;
-            }
-            public static bool EndHold() {
-              bool valid=StillHeld();
-              finish.Set();
-              return worker.Join(2000) && valid && closed && !timedOut && GetOpenClipboardWindow()!=marker;
-            }
-            [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags,UIntPtr size);
-            [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr block);
-            [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr block);
-            [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr block);
-            [DllImport("user32.dll")] static extern bool EmptyClipboard();
-            [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format,IntPtr block);
-            public static bool VerifyDenied() {
-              if (!StillHeld()) return false;
-              if (!OpenClipboard(IntPtr.Zero)) return StillHeld();
-              CloseClipboard();
-              return false;
-            }
-            // Write the only synthetic text while collection is disabled and the empty
-            // guest session is held. The worker keeps it open until consent or resume.
-            static bool WriteDisabledSample() {
-              IntPtr buffer=IntPtr.Zero;
-              try {
-                var data=System.Text.Encoding.Unicode.GetBytes("QA unknown baseline fixture\0");
-                buffer=GlobalAlloc(2,(UIntPtr)data.Length);
-                if (buffer==IntPtr.Zero) return false;
-                var address=GlobalLock(buffer);
-                if(address==IntPtr.Zero) return false;
-                Marshal.Copy(data,0,address,data.Length);
-                GlobalUnlock(buffer);
-                if(GetClipboardSequenceNumber()!=0 || !EmptyClipboard()) return false;
-
-                if(SetClipboardData(13,buffer)==IntPtr.Zero) return false;
-                buffer=IntPtr.Zero;
-              } finally {
-                if(buffer!=IntPtr.Zero) GlobalFree(buffer);
-              }
-              return GetClipboardSequenceNumber()!=0 && GetClipboardOwner()==marker;
-            }
             // Windows' built-in SQLite, read-only and only against the new guest profile.
             [DllImport("winsqlite3.dll",CallingConvention=CallingConvention.Cdecl)]
             static extern int sqlite3_open_v2([MarshalAs(UnmanagedType.LPUTF8Str)]string path,out IntPtr db,int flags,IntPtr vfs);
@@ -219,9 +338,7 @@ jobs:
                 "(SELECT count(*) FROM clipboard_items AS i JOIN clipboard_occurrences AS o ON o.clipboard_item_id=i.id " +
                 "WHERE i.deleted_at IS NULL AND i.source_app IS NULL AND o.source_app IS NULL AND i.copy_count=0 " +
                 "AND i.content='QA permitted first guest sample'), " +
-                "(SELECT count(*) FROM capture_preferences WHERE capture_paused=0 AND onboarding_completed=1), " +
-                "(SELECT count(*) FROM clipboard_items AS i JOIN clipboard_occurrences AS o ON o.clipboard_item_id=i.id " +
-                "WHERE i.deleted_at IS NULL AND i.copy_count=0 AND i.content='QA unknown baseline fixture')";
+                "(SELECT count(*) FROM capture_preferences WHERE capture_paused=0 AND onboarding_completed=1)";
               if (!System.IO.File.Exists(file)) throw new Exception("Missing guest profile");
               IntPtr db=IntPtr.Zero, row=IntPtr.Zero;
               try {
@@ -229,7 +346,7 @@ jobs:
                   throw new Exception("Read-only connection failed");
                 if (sqlite3_prepare_v2(db,query,-1,out row,IntPtr.Zero)!=0 || sqlite3_step(row)!=100)
                   throw new Exception("Read-only state query failed");
-                return new[]{sqlite3_column_int(row,0),sqlite3_column_int(row,1),sqlite3_column_int(row,2),sqlite3_column_int(row,3),sqlite3_column_int(row,4)};
+                return new[]{sqlite3_column_int(row,0),sqlite3_column_int(row,1),sqlite3_column_int(row,2),sqlite3_column_int(row,3)};
               } finally {
                 if (row!=IntPtr.Zero) sqlite3_finalize(row);
                 if (db!=IntPtr.Zero) sqlite3_close(db);
@@ -275,15 +392,6 @@ jobs:
             public static IntPtr Quick(uint pid) => UniqueWindow(pid,false,true);
             public static bool HasHost(uint pid) => UniqueWindow(pid,true)!=IntPtr.Zero;
             public static IntPtr History(uint pid) => UniqueWindow(pid,false);
-          '@
-          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
-          if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
-          [IO.File]::WriteAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Verify dedicated guest scenarios
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptBody = @'
             // Read only rectangles registered by this test application's tray-icon 0.27 host.
             // https://learn.microsoft.com/windows/win32/api/shellapi/nf-shellapi-shell_notifyicongetrect
             public static int[] TrayCenter(uint pid) {
@@ -353,6 +461,105 @@ jobs:
             $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
             $main.FindAll($desc,$byName).Count
           }
+          function Test-ActiveQuick {
+            if ($app.HasExited -or ![QAClip]::ActiveQuick($popup,$app.Id)) { return $false }
+            $base=[Windows.Automation.AutomationElement]::FromHandle($popup)
+            $field=Find-GuestAction $base '搜索历史' 'Edit'
+            $restore=Find-GuestAction $base '恢复到剪贴板' 'Button'
+            if (!$field -or !$restore -or !$field.Current.HasKeyboardFocus) { return $false }
+            $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+            $doc=$false
+            $node=$field
+            for ($i=0; $i -lt 48; $i++) {
+              $node=$walker.GetParent($node)
+              if (!$node) { return $false }
+              if ($node.Current.ControlType -eq [Windows.Automation.ControlType]::Document -and !$node.Current.IsOffscreen) { $doc=$true }
+              if ($node.Current.NativeWindowHandle -eq $popup.ToInt64()) {
+                return $doc -and $field.Current.HasKeyboardFocus -and [QAClip]::ActiveQuick($popup,$app.Id)
+              }
+            }
+            return $false
+          }
+          function Test-HiddenQuick {
+            return !$app.HasExited -and [GuestCheck]::Owns($popup,$app.Id) -and
+              [GuestCheck]::Quick($app.Id) -eq $popup -and ![GuestCheck]::IsWindowVisible($popup)
+          }
+          function Open-GuestPopup {
+            $script:stage='check input desktop and unique main'
+            if ([GuestCheck]::InputMatch() -ne 1 -or ![QAClip]::Main($hwnd,$app.Id) -or
+                [GuestCheck]::History($app.Id) -ne $hwnd) { throw 'Main not ready' }
+            $script:stage='confirm foreground in dedicated session'
+            $activation=[QAClip]::ActivateMain($hwnd,$app.Id)
+            Write-Host "QA verified main activation=$activation"
+            if ($activation -lt 0) { throw 'Guest main activation denied' }
+            Wait-GuestCheck { [QAClip]::Active($hwnd,$app.Id) }
+            $script:popup=[GuestCheck]::Quick($app.Id)
+            if (!(Test-HiddenQuick)) { throw 'Hidden target required' }
+            $script:stage='open confirmed quick search'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '快速搜索') }
+            $button=Find-GuestMain '快速搜索'
+            if (![QAClip]::Active($hwnd,$app.Id)) { throw 'Foreground unavailable' }
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Verify dedicated guest scenarios
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
+            $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Wait-GuestCheck { Test-ActiveQuick }
+            Start-Sleep -Milliseconds 380
+            if (!(Test-ActiveQuick)) { throw 'Unstable popup' }
+            Write-Host "QA case=$Scenario uniquePopup=True focusedEdit=True oneLiveAction=True"
+          }
+          function Assert-Hidden {
+            Wait-GuestCheck { Test-HiddenQuick }
+            Start-Sleep -Milliseconds 400
+            if (!(Test-HiddenQuick)) { throw 'Reopened quick window' }
+            Confirm-GuestSequence $seq
+            Confirm-GuestRows afterDismiss 1 1
+          }
+          function Exit-GuestFromSettings {
+            Invoke-GuestMain '偏好设置'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '排除来源' 'Edit') }
+            if (![GuestCheck]::Owns($hwnd,$app.Id) -or [GuestCheck]::History($app.Id) -ne $hwnd) { throw 'Missing guest main' }
+            $view=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            $byName=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'退出 ClipRiva')
+            $buttons=@($view.FindAll($desc,$byName) | Where-Object {
+              $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled
+            })
+            if ($buttons.Count -ne 1) { throw 'Ambiguous quit control' }
+            $quit=$buttons[0]
+            $item=$null
+            $scroll=$quit.TryGetCurrentPattern([Windows.Automation.ScrollItemPattern]::Pattern,[ref]$item)
+            Write-Host "QA settings quitButtons=1 offscreen=$($quit.Current.IsOffscreen) scroll=$scroll"
+            if ($quit.Current.IsOffscreen) {
+              if ($scroll) { $item.ScrollIntoView() }
+              else {
+                $walker=[Windows.Automation.TreeWalker]::RawViewWalker
+                $node=$quit
+                $found=$false
+                for ($i=0; $i -lt 16; $i++) {
+                  $node=$walker.GetParent($node)
+                  if (!$node -or $node.Current.NativeWindowHandle -eq $hwnd.ToInt64()) { break }
+                  $p=$null
+                  if ($node.TryGetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern,[ref]$p) -and $p.Current.VerticallyScrollable) {
+                    $p.SetScrollPercent(-1,100)
+                    $found=$true
+                    break
+                  }
+                }
+                if (!$found) { throw 'No vertical scroller' }
+              }
+            }
+            Wait-GuestCheck { $null -ne (Find-GuestMain '退出 ClipRiva') }
+            $quit=Find-GuestMain '退出 ClipRiva'
+            if (!$quit -or $quit.Current.IsOffscreen) { throw 'Quit control not visible' }
+            $quit.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            if (!$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'No normal exit' }
+            Write-Host 'PASS guest confirmed visible settings quit and shutdown exit=0'
+          }
           function Confirm-GuestRows([string]$Point,[int]$Expected,[int]$Enabled) {
             if ($app.HasExited -or ![GuestCheck]::Owns($hwnd,$app.Id)) { throw 'No primary process' }
             $count=Get-GuestActionCount
@@ -389,55 +596,108 @@ jobs:
             Wait-GuestCheck { $null -ne (Find-GuestMain '快捷键不可用，点此更改') }
             if (![GuestCheck]::ReleaseDefault()) { throw 'Failed to release chord' }
             $reserved = $false
-            $stage='establish disabled collection'
-            Wait-GuestCheck { $null -ne (Find-GuestMain '启用采集') }
-            if (![GuestCheck]::EmptySession()) { throw 'Initial sequence and format check failed' }
-            if ($Edge -eq 'resume') {
+            if ($Scenario -eq 'scroll') {
+              $stage='conflict settings quit control'
               Invoke-GuestMain '启用采集'
               Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
-              Invoke-GuestMain '暂停采集'
-              Wait-GuestCheck { $null -ne (Find-GuestMain '恢复采集') }
+              Exit-GuestFromSettings
+              return
             }
-            Confirm-GuestRows disabled 0 0
-            $stage='single paused or pre-consent write'
-            if (![GuestCheck]::StartHold($fixture.Handle)) { throw 'Writer did not acquire the test clipboard' }
-            try {
-              $pending=[GuestCheck]::GetClipboardSequenceNumber()
-              if (!$pending -or ![GuestCheck]::VerifyDenied() -or ![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID)) {
-                throw 'First payload unavailable'
-              }
-              Confirm-GuestRows alreadyOffered 0 0
-              Write-Host "QA edge=$Edge preBoundaryOffer=True nonzero=True held=True foreignAccessBlocked=True"
-              $stage='policy boundary during the one outstanding transaction'
-              if ($Edge -eq 'resume') { Invoke-GuestMain '恢复采集' } else { Invoke-GuestMain '启用采集' }
-              Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
-              if (![GuestCheck]::VerifyDenied() -or [GuestCheck]::GetClipboardSequenceNumber() -ne $pending) {
-                throw 'Offer changed before release'
-              }
-              Confirm-GuestRows activatedWhileHeld 0 1
-            } finally {
-              if (![GuestCheck]::EndHold()) { throw 'Finalization not confirmed' }
-            }
-            $stage='no second write after policy boundary'
-            $final=[GuestCheck]::GetClipboardSequenceNumber()
-            Start-Sleep -Milliseconds 1950
-            Confirm-GuestSequence $final
-            $r=[GuestCheck]::ReadState()
-            Write-Host "QA edge=$Edge changedOnClose=$($final -ne $pending) items=$($r[0]) events=$($r[1]) oldExact=$($r[4]) actions=$(Get-GuestActionCount)"
-            $unexpected=($r[0] -ne 0 -or $r[1] -ne 0 -or $r[4] -ne 0 -or (Get-GuestActionCount) -ne 0)
-            $seq=Write-GuestSample 'QA permitted first guest sample'
-            Start-Sleep -Milliseconds 1850
+            $stage='establish one fixture for privacy'
+            $seq=Write-GuestSample 'QA synthetic baseline'
+            Invoke-GuestMain '启用采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
             Confirm-GuestSequence $seq
-            $r=[GuestCheck]::ReadState()
-            Write-Host "QA edge=$Edge next=True items=$($r[0]) events=$($r[1]) oldExact=$($r[4]) newExact=$($r[2]) actions=$(Get-GuestActionCount)"
-            if ($unexpected -or $r[4] -ne 0) { throw 'Captured a pre-boundary fixture' }
-            Confirm-GuestRows complete 1 1
-            Write-Host "PASS guest $Edge no pre-boundary value, one later copy"
+            Confirm-GuestRows beforeFixture 0 1
+            $seq=Write-GuestSample 'QA permitted first guest sample'
+            Wait-GuestCheck { (Get-GuestActionCount) -eq 1 }
+            Confirm-GuestRows ready 1 1
+            if ($Scenario -eq 'lock') {
+              $stage='register lock notification only on a dedicated guest'
+              $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
+              $shells=@(Get-Process -Name explorer)
+              if (!$shells.Count -or @($shells | Where-Object { $_.SessionId -ne $session }).Count -gt 0 -or
+                  $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_ACTIONS -cne 'true' -or
+                  !$DisposableGuest -or [Windows.Forms.SystemInformation]::TerminalServerSession) {
+                throw 'Unexpected interactive session'
+              }
+              Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName SessionSwitch -SourceIdentifier GuestSession | Out-Null
+            }
+            Open-GuestPopup
+            if ($Scenario -eq 'escape') {
+              $stage='one Escape in the focused guest search field'
+              if ([GuestCheck]::InputMatch() -ne 1 -or !(Test-ActiveQuick) -or ![QAClip]::EscapeQuick($popup,$app.Id)) {
+                throw 'Refused Escape'
+              }
+              Assert-Hidden
+              Write-Host 'PASS guest Escape dismissed search without a clipboard change or usage'
+              return
+            }
+            if ($Scenario -eq 'lock') {
+              $stage='confirm actual system lock'
+              if ([GuestCheck]::InputMatch() -ne 1 -or !(Test-ActiveQuick) -or
+                  ![QAClip]::RequestGuestLock($popup,$app.Id)) { throw 'Unable to request lock' }
+              $locked=$false
+              for ($n=0; $n -lt 120; $n++) {
+                [Windows.Forms.Application]::DoEvents()
+                $events=@(Get-Event -SourceIdentifier GuestSession -ErrorAction SilentlyContinue)
+                if (@($events | Where-Object { $_.SourceEventArgs.Reason.ToString() -eq 'SessionLock' }).Count -gt 0) { $locked=$true; break }
+                Start-Sleep -Milliseconds 80
+              }
+              $match=[GuestCheck]::InputMatch()
+              $hidden=Test-HiddenQuick
+              Write-Host "QA lockEvent=$locked inputDesktopMatch=$match hidden=$hidden"
+              if (!$locked -or $match -eq 1) { throw 'No independent lock evidence' }
+              $stage='hidden after session lock'
+              for ($n=0; $n -lt 10; $n++) {
+                Start-Sleep -Milliseconds 160
+                if (!(Test-HiddenQuick)) { throw 'Quick window still visible on locked guest' }
+              }
+              Write-Host 'PASS guest confirmed session lock and sustained dismissal'
+              return
+            }
+            if ($Scenario -ne 'outside') { throw 'Unknown scenario' }
+            $stage='external guest-owned test form'
+            $fixture.Text='Synthetic blank guest'
+            $fixture.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+            $fixture.Location=[Drawing.Point]::new(30,30)
+            $fixture.Size=[Drawing.Size]::new(370,210)
+            $fixture.TopMost=$true
+            if (!(Test-ActiveQuick)) { throw 'Changed before blank window' }
+            $fixture.Show()
+            [Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 320
+            [Windows.Forms.Application]::DoEvents()
+            if (!$fixture.Visible -or ![QAClip]::Fixture($fixture.Handle,$PID) -or
+                [GuestCheck]::InputMatch() -ne 1) { throw 'Unexpected blank guest' }
+            $stage='verified transition away'
+            $already=[QAClip]::Active($fixture.Handle,$PID)
+            if (!$already -and !(Test-ActiveQuick)) { throw 'Other foreground before transition' }
+            $action=[QAClip]::PutFixtureInFront($fixture.Handle,$PID)
+            Write-Host "QA outside alreadyForeground=$already activation=$action"
+            if ($action -lt 0) { throw 'Unverified test window' }
+            Wait-GuestCheck {
+              [Windows.Forms.Application]::DoEvents()
+              [QAClip]::Active($fixture.Handle,$PID)
+            }
+            Wait-GuestCheck { Test-HiddenQuick }
+            foreach ($time in 100,350,850,1800) {
+              Start-Sleep -Milliseconds $time
+              [Windows.Forms.Application]::DoEvents()
+              $active=[QAClip]::Active($fixture.Handle,$PID)
+              $hidden=Test-HiddenQuick
+              Write-Host "QA outside verifiedBlankForeground=$active hidden=$hidden"
+              if (!$active -or !$hidden) { throw 'Visibility or foreground changed' }
+            }
+            Assert-Hidden
+            Write-Host 'PASS guest verified switch to another foreground window and sustained dismissal'
 
           } catch {
             Write-Host "QA incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber)"
             try {
-              if ($app -and !$app.HasExited -and [GuestCheck]::Owns($hwnd,$app.Id)) {
+              if ($Scenario -eq 'lock') {
+                Write-Host "QA lock observation inputDesktopMatch=$([GuestCheck]::InputMatch())"
+              } elseif ($app -and !$app.HasExited -and [GuestCheck]::Owns($hwnd,$app.Id)) {
                 $r=[GuestCheck]::ReadState()
                 Write-Host "QA failure counters items=$($r[0]) events=$($r[1]) exact=$($r[2]) enabled=$($r[3]) actions=$(Get-GuestActionCount)"
               }
@@ -445,13 +705,14 @@ jobs:
             throw 'Dedicated popup diagnostic did not pass'
           } finally {
             if ($reserved) { [void][GuestCheck]::ReleaseDefault() }
+            if ($Scenario -eq 'lock') { Unregister-Event -SourceIdentifier GuestSession -ErrorAction SilentlyContinue }
             $fixture.Dispose()
             if ($app -and !$app.HasExited) { $app.Kill() }
           }
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '9077d424900a933793d78931aaef6c26b3d4459ec2d834576b6c123af8d19890') { throw 'Unexpected guest script' }
-          pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -Edge '${{ matrix.edge }}' -ZipDigest '851760ef5fbdc8f83982656a9651fdae617d9192be27efbe019186b9b13280ce' -ExeDigest '3aed70d85aca443107dc00d4ddfb2bd31de2634f3c0868668bb7f27f75211a7a'
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '479cbcfa276f6f9734c6dd96c8c9ec0e130b4e14b049c94b5a35f907b477417d') { throw 'Unexpected guest script' }
+          pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -Scenario '${{ matrix.scenario }}' -ZipDigest '851760ef5fbdc8f83982656a9651fdae617d9192be27efbe019186b9b13280ce' -ExeDigest '3aed70d85aca443107dc00d4ddfb2bd31de2634f3c0868668bb7f27f75211a7a'
           if ($LASTEXITCODE) { throw 'Independent guest verification incomplete' }
           if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
