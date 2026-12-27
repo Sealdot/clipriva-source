@@ -1,9 +1,10 @@
-name: Verify locked Windows package and test both search drivers
+name: Check shell and source exclusions on dedicated Windows guests
 on:
   push:
     branches: [codex/verify-windows-075432b]
 permissions:
   contents: read
+  actions: read
 env:
   CANDIDATE: 075432b21362b9cb33a03a75929a50627b598f79
   CARGO_INCREMENTAL: '0'
@@ -11,127 +12,17 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 55
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.CANDIDATE }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Check the exact candidate and bootstrap pinned tools
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ((git rev-parse HEAD) -ne $env:CANDIDATE -or (git status --porcelain) -or (Test-Path .env)) { throw 'Unexpected checkout' }
-          git rev-parse HEAD
-          node scripts/check-release-version.mjs
-          if ($LASTEXITCODE) { throw 'Version mismatch' }
-          rustup toolchain install 1.97.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
-          if ($LASTEXITCODE) { throw 'Rust toolchain failed' }
-          rustc -vV
-          if (!(Test-Path (Join-Path (rustc --print sysroot) 'share/doc/rust/COPYRIGHT-library.html'))) {
-            rustup component add rust-docs
-            if ($LASTEXITCODE) { throw 'Rust attribution missing' }
-          }
-          python -c "import sys,zlib; assert sys.version_info >= (3,11); print(sys.version, zlib.ZLIB_RUNTIME_VERSION)"
-          if ($LASTEXITCODE) { throw 'Python version' }
-          $tools = Join-Path $env:RUNNER_TEMP 'pin'
-          New-Item -ItemType Directory $tools | Out-Null
-          Copy-Item tools/ci-pnpm/package*.json $tools
-          npm.cmd ci --prefix $tools --ignore-scripts --registry=https://registry.npmjs.org
-          if ($LASTEXITCODE) { throw 'pnpm bootstrap' }
-          "$tools\node_modules\.bin" >> $env:GITHUB_PATH
-      - name: Verify immutable WebView2 notice inputs before compiling
-        shell: python
-        run: |
-          import hashlib, os, subprocess, sys, tempfile, time
-          from pathlib import Path
-          sys.dont_write_bytecode = True
-          sys.path.insert(0, 'scripts/windows')
-          import package
-          rev = 'edc2caf886175ccaebe86078c9cfe1ae2a187328'
-          digest = '0dcf41516e608bbcb6cdc5229feb7b86fe4a643b85e7df251133c93408fdac73'
-          sdk = '56c9f26bdd07916a2d1949fb58a5c7e434dfa1173577dca879206050c4e718db'
-          if package.BINDINGS != f'https://raw.githubusercontent.com/wravery/webview2-rs/{rev}/LICENSE':
-              raise SystemExit('Unexpected bindings notice URL')
-          cache = Path(os.environ['RUNNER_TEMP']) / 'candidate' / 'build-cache'
-          cache.mkdir(parents=True, exist_ok=False)
-          # Read exactly the same committed LICENSE blob through Git, without a checkout.
-          with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as folder:
-              def git(*args):
-                  return subprocess.check_output(['git','-C',folder,*args], timeout=120)
-              git('init', '--quiet')
-              for n in range(3):
-                  try:
-                      git('-c', 'fetch.fsckObjects=true', 'fetch', '--quiet', '--no-tags', '--depth=1',
-                          'https://github.com/wravery/webview2-rs.git', rev)
-                      break
-                  except (subprocess.TimeoutExpired, subprocess.CalledProcessError):
-                      if n == 2:
-                          raise
-                      time.sleep(3 * (n + 1))
-              if git('rev-parse','FETCH_HEAD').decode().strip() != rev:
-                  raise SystemExit('Unexpected bindings commit')
-              data = git('cat-file','blob',rev + ':LICENSE')
-          if hashlib.sha256(data).hexdigest() != digest:
-              raise SystemExit('Unexpected upstream notice digest')
-          (cache / digest).write_bytes(data)
-          package.fetch(cache, package.BINDINGS, digest)
-          package.fetch(cache, package.SDK, sdk)
-          print('Pinned notice and WebView2 SDK hashes verified')
-      - name: Build and test on Windows x64
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:PYTHONUTF8 = '1'
-          $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP 'ct'
-          $dest = Join-Path $env:RUNNER_TEMP 'candidate'
-          ./scripts/windows/build.ps1 -Output $dest -RunChecks
-          if ($LASTEXITCODE) { throw 'Build or verification failed' }
-          if (git status --porcelain --untracked-files=all) { throw 'Dirty checkout' }
-          Copy-Item "$dest\build-cache\dependency-licenses.json" $dest
-          $zip = Get-Item "$dest\*.zip"
-          $expected = (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]
-          if ((Get-FileHash -LiteralPath $zip.FullName).Hash -ne $expected) { throw 'ZIP mismatch' }
-          $clean = Join-Path $env:RUNNER_TEMP '解压 复验'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
-          $manifest = Get-Content -LiteralPath ($zip.FullName -replace '\.zip$','.files.sha256')
-          if ((Get-ChildItem $clean -File -Recurse).Count -ne $manifest.Count) { throw 'File count mismatch' }
-          foreach ($line in $manifest) {
-            $hash, $size, $file = $line -split '  ', 3
-            if ($file -notmatch '^[A-Za-z0-9_.-]+$') { throw 'Unexpected file' }
-            $p = Join-Path $clean $file
-            if ((Get-Item $p).Length -ne [long]$size -or (Get-FileHash $p).Hash -ne $hash) { throw 'Manifest mismatch' }
-          }
-          $exe = Join-Path $clean 'ClipRiva.exe'
-          (Get-FileHash $exe).Hash
-          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
-      - name: Retain only the reviewed package inputs for independent QA
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: win-x64-review
-          retention-days: 3
-          compression-level: 0
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/candidate/*.zip
-            ${{ runner.temp }}/candidate/*.sha256
-            ${{ runner.temp }}/candidate/dependency-licenses.json
-  isolated:
-    needs: windows
+  shell-test:
     strategy:
       fail-fast: false
       matrix:
-        image: [windows-2022, windows-2025]
-        driver: [Unicode, ValuePattern]
+        include:
+          - image: windows-11-arm
+            arch: ARM64
+          - image: windows-2025
+            arch: X64
     runs-on: ${{ matrix.image }}
-    timeout-minutes: 15
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -140,6 +31,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: win-x64-review
+          run-id: 52063887810
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/review
       - name: Check the disposable guest and install the signed WebView2 runtime if absent
         shell: pwsh
@@ -152,7 +45,7 @@ jobs:
           # https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution
           function Get-ClipRuntimeVersion {
             $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-            foreach ($base in 'HKLM:\SOFTWARE\WOW6432Node','HKCU:\Software') {
+            foreach ($base in 'HKLM:\SOFTWARE\WOW6432Node','HKLM:\SOFTWARE','HKCU:\Software') {
               $pv = (Get-ItemProperty -LiteralPath (Join-Path $base $client) -Name pv -ErrorAction SilentlyContinue).pv
               if ($pv -and [version]$pv -gt [version]'0.0.0.0') { return $pv }
             }
@@ -172,100 +65,220 @@ jobs:
           }
           if (!$version) { throw 'WebView2 required' }
           "Verified WebView2 runtime version: $version"
-      - name: Verify two cold launches from a clean extraction
+      - name: Observe only synthetic outcomes in an unshared interactive guest
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
-          $zip = Get-Item "$env:RUNNER_TEMP\review\*.zip"
-          if ((Get-FileHash $zip.FullName).Hash -ne (Get-Content "$($zip.FullName).sha256" -Raw).Split(' ')[0]) { throw 'ZIP mismatch' }
-          $clean = Join-Path $env:RUNNER_TEMP '独立 验收'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $clean
+          $scriptBody = @'
+          # Supplemental acceptance only on new, interactive GitHub-hosted VMs.
+          # Test the exact x64 executable on a native Server or an ARM64 Windows 11 guest.
+          # No key injection. Only synthetic fixtures on an unshared VM are permitted.
+          #requires -Version 7.2
+          param([switch]$DisposableGuest, [ValidateSet('ARM64','X64')][string]$GuestArch,
+                [ValidatePattern('^[a-f0-9]{64}$')][string]$ZipDigest,
+                [ValidatePattern('^[a-f0-9]{64}$')][string]$ExeDigest)
+          $ErrorActionPreference = 'Stop'
+          if (!$DisposableGuest -or !$IsWindows -or !$ZipDigest -or !$ExeDigest -or
+              $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or $env:GITHUB_EVENT_NAME -ne 'push' -or
+              $env:GITHUB_REF -cne 'refs/heads/codex/verify-windows-075432b' -or
+              $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ARCH -cne $GuestArch -or
+              [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $GuestArch -or
+              ![Environment]::Is64BitProcess -or ![Environment]::UserInteractive -or
+              [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+              [Threading.Thread]::CurrentThread.ApartmentState -ne 'STA' -or
+              $env:GITHUB_RUN_ID -notmatch '^[1-9][0-9]*$' -or ![IO.Directory]::Exists($env:RUNNER_TEMP) -or
+              $env:CLIPRIVA_ISOLATED_SMOKE -or $env:WEBVIEW2_USER_DATA_FOLDER -or
+              $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -or $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER) {
+            throw 'Fresh, dedicated interactive guest required'
+          }
+          $os = Get-CimInstance -ClassName Win32_OperatingSystem
+          if (($GuestArch -eq 'ARM64' -and ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000)) -or
+              ($GuestArch -eq 'X64' -and $os.ProductType -ne 3)) { throw 'Unexpected guest OS' }
+          $local = [Environment]::GetFolderPath('LocalApplicationData')
+          if (!$local -or (Test-Path (Join-Path $local 'com.clipriva.desktop.windows-preview')) -or
+              (Get-Process -Name ClipRiva -ErrorAction SilentlyContinue)) { throw 'Guest not fresh' }
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
+          if ([Windows.Forms.SystemInformation]::TerminalServerSession) { throw 'No redirected session allowed' }
+          $langs = @([Windows.Forms.InputLanguage]::InstalledInputLanguages | Where-Object { $_.Culture.Name -in 'zh-CN','zh-Hans' })
+          Write-Host "Guest arch=$GuestArch build=$($os.BuildNumber) product=$($os.ProductType) installedChineseInputs=$($langs.Count)"
+          $zips = @(Get-Item "$env:RUNNER_TEMP/review/*.zip")
+          if ($zips.Count -ne 1 -or (Get-FileHash $zips[0].FullName).Hash -ne $ZipDigest) { throw 'Unexpected ZIP' }
+          $clean = Join-Path $env:RUNNER_TEMP '全新 解压'
+          Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $clean
           $exe = Join-Path $clean 'ClipRiva.exe'
-          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
-          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
-          pwsh -NoProfile -File scripts/windows/smoke.ps1 -Exe $exe -DisposableGitHubRunner
-          if ($LASTEXITCODE) { throw 'VM cold launch failed' }
-          if (git status --porcelain --untracked-files=all) { throw 'Source changed during tests' }
-      - name: Exercise synthetic input on a disposable VM
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
-          $exe = Join-Path $env:RUNNER_TEMP '独立 验收\ClipRiva.exe'
-          pwsh -NoProfile -STA -File scripts/windows/disposable.ps1 -Exe $exe -DisposableGitHubRunner -QueryDriver '${{ matrix.driver }}'
-          if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '13.0'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.CANDIDATE }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - name: Check pinned revisions and install dependencies
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CANDIDATE"
-          test -z "$(git status --porcelain --untracked-files=all)"
-          test ! -e .env
-          git rev-parse HEAD
-          tools="$RUNNER_TEMP/clipriva-ci-pnpm"
-          mkdir -p "$tools"
-          cp tools/ci-pnpm/package*.json "$tools/"
-          npm ci --prefix "$tools" --ignore-scripts --registry=https://registry.npmjs.org
-          export PATH="$tools/node_modules/.bin:$PATH"
-          echo "$tools/node_modules/.bin" >> "$GITHUB_PATH"
-          test "$(pnpm --version)" = "11.28.6"
-          rustc -vV
-          pnpm install --frozen-lockfile
-      - name: Shared dependency and application regression checks
-        run: |
-          set -euo pipefail
-          pnpm release:verify
-          cargo build --locked --manifest-path src-tauri/Cargo.toml
-          sh scripts/verify-macos-native-build.sh
-          test -z "$(git status --porcelain --untracked-files=all)"
-      - name: Locked dependency and license review
-        if: ${{ !cancelled() }}
-        run: |
-          set -euo pipefail
-          evidence="$RUNNER_TEMP/clipriva-source-evidence"
-          mkdir -p "$evidence"
-          target="$(rustc -vV | sed -n 's/^host: //p')"
-          test -n "$target"
-          pnpm licenses list --json > "$RUNNER_TEMP/node-licenses.json"
-          for platform in "$target" all-platforms; do
-            flags=(--format-version 1)
-            out="$evidence"
-            if [[ "$platform" == all-platforms ]]; then
-              out="$evidence/all-platforms"
-            else
-              flags+=(--filter-platform "$target")
-            fi
-            cargo metadata --manifest-path src-tauri/Cargo.toml --locked --all-features "${flags[@]}" > "$RUNNER_TEMP/cargo-meta.json"
-            python3 scripts/review-dependency-licenses.py --node-metadata "$RUNNER_TEMP/node-licenses.json" --cargo-metadata "$RUNNER_TEMP/cargo-meta.json" --target "$platform" --commit "$CANDIDATE" --output "$out"
-          done
-      - name: Production Node audit
-        if: ${{ !cancelled() }}
-        run: pnpm audit --prod --registry=https://registry.npmjs.org --json > "$RUNNER_TEMP/node-prod.json"
-      - name: Apply the repository Rust advisory policy
-        if: ${{ !cancelled() }}
-        run: bash scripts/audit-rust.sh
-      - name: Retain portable metadata only
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: mac-and-all-targets
-          retention-days: 3
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/clipriva-source-evidence/dependency-licenses.json
-            ${{ runner.temp }}/clipriva-source-evidence/all-platforms/dependency-licenses.json
-            ${{ runner.temp }}/clipriva-source-evidence/rust-audit-provenance.txt
+          if ((Get-FileHash $exe).Hash -ne $ExeDigest) { throw 'Unexpected EXE' }
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class GuestCheck {
+            [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr handle);
+            [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out uint pid);
+            public static bool Owns(IntPtr w,uint pid) => w!=IntPtr.Zero && GetWindowThreadProcessId(w,out uint owner)>0 && owner==pid;
+          }
+          "@
+          $desc = [Windows.Automation.TreeScope]::Descendants
+          $top = [Windows.Automation.TreeScope]::Children
+          $any = [Windows.Automation.Condition]::TrueCondition
+          $root = [Windows.Automation.AutomationElement]::RootElement
+          function Wait-GuestCheck([scriptblock]$Check) {
+            for ($n=0;$n -lt 70;$n++) {
+              if ($script:app.HasExited) { throw 'Unexpected child exit' }
+              try { if (& $Check) { return } } catch [Windows.Automation.ElementNotAvailableException] {}
+              Start-Sleep -Milliseconds 200
+            }
+            throw 'Expected guest state unavailable'
+          }
+          function Find-GuestAction($Parent,[string]$Label,[string]$Control) {
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$Label)
+            $matchesFound = @($Parent.FindAll($desc,$byName) | Where-Object {
+              $_.Current.ControlType.ProgrammaticName -eq "ControlType.$Control" -and $_.Current.IsEnabled -and !$_.Current.IsOffscreen
+            })
+            if ($matchesFound.Count -eq 1) { return $matchesFound[0] }
+          }
+          function Find-GuestMain([string]$Label,[string]$Control='Button') {
+            if (![GuestCheck]::Owns($script:hwnd,$script:app.Id) -or ![GuestCheck]::IsWindowVisible($script:hwnd)) { return }
+            Find-GuestAction ([Windows.Automation.AutomationElement]::FromHandle($script:hwnd)) $Label $Control
+          }
+          function Invoke-GuestMain([string]$Label) {
+            Wait-GuestCheck { $null -ne (Find-GuestMain $Label) }
+            (Find-GuestMain $Label).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 550
+          }
+          function Find-GuestMenu([string]$Label) {
+            foreach ($popup in $root.FindAll($top,$any)) {
+              if ($popup.Current.ProcessId -ne $script:app.Id -or $popup.Current.IsOffscreen) { continue }
+              $action = Find-GuestAction $popup $Label 'MenuItem'
+              if ($action -and $action.Current.ProcessId -eq $script:app.Id) { return $action }
+            }
+          }
+          function Find-GuestTray([switch]$Overflow) {
+            $shells = @(Get-Process explorer -ErrorAction Stop | ForEach-Object { $_.Id })
+            foreach ($area in $root.FindAll($top,$any)) {
+              if ($area.Current.ProcessId -notin $shells -or $area.Current.IsOffscreen -or
+                  $area.Current.ClassName -notin 'Shell_TrayWnd','NotifyIconOverflowWindow','TopLevelWindowForOverflowXamlIsland') { continue }
+              $names = if ($Overflow) { 'Show hidden icons','Hidden icons menu' } else { 'ClipRiva · 本地剪贴板' }
+              foreach ($label in $names) {
+                $icon = Find-GuestAction $area $label 'Button'
+                if ($icon -and $icon.Current.ProcessId -in $shells) { return $icon }
+              }
+            }
+          }
+          function Invoke-GuestTray([string]$Label) {
+            if (!(Find-GuestTray)) {
+              $overflow = Find-GuestTray -Overflow
+              if ($overflow) {
+                $overflow.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Start-Sleep -Milliseconds 650
+              }
+            }
+            Wait-GuestCheck { $null -ne (Find-GuestTray) }
+            (Find-GuestTray).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Wait-GuestCheck { $null -ne (Find-GuestMenu $Label) }
+            (Find-GuestMenu $Label).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 550
+          }
+          function Set-GuestExclusion([string]$Text) {
+            Invoke-GuestMain '偏好设置'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '排除来源' 'Edit') }
+            $field = Find-GuestMain '排除来源' 'Edit'
+            $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+            Invoke-GuestMain '保存排除列表'
+            Invoke-GuestMain '剪贴历史'
+            Invoke-GuestMain '偏好设置'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '排除来源' 'Edit') }
+            $saved = (Find-GuestMain '排除来源' 'Edit').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if ($saved -ne $Text) { throw 'Exclusion not confirmed' }
+            Invoke-GuestMain '剪贴历史'
+          }
+          function Get-GuestActionCount {
+            if (![GuestCheck]::Owns($script:hwnd,$script:app.Id)) { throw 'Main window owner changed' }
+            $main = [Windows.Automation.AutomationElement]::FromHandle($script:hwnd)
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
+            $main.FindAll($desc,$byName).Count
+          }
+          $stage = 'startup'
+          $failed = 0
+          $rules = @()
+          try {
+            # Per-program rules only. The guest retains its management connection.
+            try {
+              $web = @(Get-ChildItem -Path "${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe",
+                                           "$env:ProgramFiles/Microsoft/EdgeWebView/Application/*/msedgewebview2.exe" -File -ErrorAction SilentlyContinue |
+                       Select-Object -ExpandProperty FullName -Unique)
+              $profiles = @(Get-NetFirewallProfile)
+              if (!$web.Count -or !$profiles.Count -or ($profiles | Where-Object { $_.Enabled -ne 'True' })) { throw 'Network policy not verified' }
+              foreach ($program in (@($exe)+$web)) {
+                $id = 'ClipRiva-guest-'+[guid]::NewGuid().ToString('N')
+                New-NetFirewallRule -DisplayName $id -Name $id -Program $program -Profile Any -Direction Outbound -Action Block -Enabled True | Out-Null
+                $rules += $id
+                $rule = Get-NetFirewallRule -Name $id -PolicyStore ActiveStore
+                if (!$rule -or $rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'Policy inactive' }
+              }
+              Write-Host "Guest outbound blocks verified=$($rules.Count)"
+            } catch { Write-Host 'Guest outbound test unavailable'; $failed++ }
+            $app = Start-Process -FilePath $exe -PassThru
+            Wait-GuestCheck { $app.Refresh(); $app.MainWindowHandle -ne 0 }
+            $hwnd = $app.MainWindowHandle
+            Wait-GuestCheck { $null -ne (Find-GuestMain '启用采集') }
+            Write-Host 'PASS guest startup and first-run consent'
+            $stage = 'repeat'
+            $second = Start-Process -FilePath $exe -PassThru
+            if (!$second.WaitForExit(14000) -or $app.HasExited -or !(Find-GuestMain '启用采集')) { throw 'Repeat launch not contained' }
+            Write-Host "Guest second exit=$($second.ExitCode) initial still responsive=True"
+            if ($second.ExitCode -notin 0,1) { $failed++ }
+            $stage = 'consent'
+            Invoke-GuestMain '启用采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+            try {
+              $stage = 'set exclusion'
+              $self = [Diagnostics.Process]::GetCurrentProcess().ProcessName
+              if ($self -ne 'pwsh') { throw 'Unexpected fixture application' }
+              Set-GuestExclusion 'pwsh'
+              $stage = 'deny owner'
+              [Windows.Forms.Clipboard]::SetText('QA excluded plain fixture 17')
+              if (![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID)) { throw 'Unconfirmed owner' }
+              Start-Sleep -Milliseconds 1800
+              if ((Get-GuestActionCount) -ne 0 -or !(Find-GuestMain '暂停采集')) { throw 'Unexpected capture' }
+              $stage = 'change exclusion'
+              Set-GuestExclusion 'otherfixture'
+              $stage = 'allow owner'
+              [Windows.Forms.Clipboard]::SetText('QA permitted plain fixture 92')
+              if (![GuestCheck]::Owns([GuestCheck]::GetClipboardOwner(),$PID)) { throw 'Unconfirmed owner' }
+              Wait-GuestCheck { (Get-GuestActionCount) -eq 1 }
+              Write-Host 'PASS guest confirmed owner excluded=0 allowed=1'
+            } catch { Write-Host "Guest incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber)"; $failed++ }
+            $stage = 'tray pause'
+            Invoke-GuestTray '暂停采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '恢复采集') }
+            $stage = 'tray resume'
+            Invoke-GuestTray '恢复采集'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+            Write-Host 'PASS guest tray pause and resume'
+            $stage = 'tray reopen'
+            $main = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            $main.GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+            Wait-GuestCheck { ![GuestCheck]::IsWindowVisible($hwnd) }
+            Invoke-GuestTray '打开历史'
+            Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
+            Write-Host 'PASS guest tray reopen'
+            $stage = 'tray quit'
+            Invoke-GuestTray '退出 ClipRiva'
+            if (!$app.WaitForExit(8000) -or $app.ExitCode -ne 0) { throw 'Expected graceful exit' }
+            Write-Host 'PASS guest tray exit'
+          } catch {
+            $exit = if ($app -and $app.HasExited) { $app.ExitCode } else { -1 }
+            Write-Host "Guest incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber) exit=$exit"
+            $failed++
+          } finally {
+            foreach ($p in @($second,$app)) { if ($p -and !$p.HasExited) { $p.Kill() } }
+            foreach ($id in $rules) { Remove-NetFirewallRule -Name $id }
+          }
+          if ($failed) { throw 'Supplemental checks incomplete' }
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'shell-guest.ps1'
+          [IO.File]::WriteAllText($driver,$scriptBody)
+          pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -ZipDigest '4bd38bc5eb53744d9a81e0afa1a356001799941053e6a0951edb4d91a15fc7a7' -ExeDigest '486a7515848bb6eda4b60997ee2576372d1df7cf3b832637a3f8e503eb85e65c'
+          if ($LASTEXITCODE) { throw 'Independent shell verification incomplete' }
+          if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
