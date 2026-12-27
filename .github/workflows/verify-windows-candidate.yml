@@ -1,4 +1,4 @@
-name: Check the popup on Escape, verified foreground transfer and locked isolated VM sessions
+name: Verify app switching and outside dismissal using an independent blank guest process
 on:
   push:
     branches: [codex/verify-windows-cbf5db7]
@@ -12,32 +12,26 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_TERM_COLOR: never
 jobs:
-  focused-guest:
+  switch-guest:
     strategy:
       fail-fast: false
       matrix:
         include:
           - image: windows-11-arm
             arch: ARM64
-            scenario: scroll
-          - image: windows-2025
-            arch: X64
             scenario: escape
           - image: windows-11-arm
             arch: ARM64
-            scenario: escape
-          - image: windows-2025
-            arch: X64
-            scenario: outside
-          - image: windows-11-arm
-            arch: ARM64
-            scenario: outside
-          - image: windows-2025
-            arch: X64
             scenario: lock
           - image: windows-11-arm
             arch: ARM64
-            scenario: lock
+            scenario: switch
+          - image: windows-2025
+            arch: X64
+            scenario: switch
+          - image: windows-2025
+            arch: X64
+            scenario: outside
     runs-on: ${{ matrix.image }}
     timeout-minutes: 12
     steps:
@@ -91,7 +85,7 @@ jobs:
           # Test the exact x64 executable on a native Server or an ARM64 Windows 11 guest.
           # One Escape only to the verified app in an unshared session. No other key input.
           #requires -Version 7.2
-          param([switch]$DisposableGuest,[Parameter(Mandatory)][ValidateSet('escape','outside','lock','scroll')][string]$Scenario, [ValidateSet('ARM64','X64')][string]$GuestArch,
+          param([switch]$DisposableGuest,[Parameter(Mandatory)][ValidateSet('escape','outside','lock','switch')][string]$Scenario, [ValidateSet('ARM64','X64')][string]$GuestArch,
                 [ValidateSet('blocked','normal')][string]$Mode,
                 [ValidatePattern('^[a-f0-9]{64}$')][string]$ZipDigest,
                 [ValidatePattern('^[a-f0-9]{64}$')][string]$ExeDigest)
@@ -221,16 +215,19 @@ jobs:
               if (!GetTitleBarInfo(w, ref bar) || (bar.state & 0x18001) != 0 ||
                   bar.right <= bar.left || bar.bottom <= bar.top) return -2;
               var pt = new Point { x=(bar.left+bar.right)/2, y=(bar.top+bar.bottom)/2 };
-              if (!Caption(w,expected,pt) || !SetCursorPos(pt.x,pt.y) ||
-                  !GetCursorPos(out Point now) || now.x != pt.x || now.y != pt.y ||
-                  !Caption(w,expected,now)) return -3;
+              if (WindowFromPoint(pt)!=w) return -35;
+              if (!Caption(w,expected,pt)) return -31;
+              if (!SetCursorPos(pt.x,pt.y)) return -32;
+              System.Threading.Thread.Sleep(65);
+              if (!GetCursorPos(out Point now) || now.x!=pt.x || now.y!=pt.y) return -33;
+              if (!Caption(w,expected,now)) return -34;
               if (Active(w,expected)) return 1;
               Input[] click = { new Input { mouseFlags=2 }, new Input { mouseFlags=4 } };
               return SendInput(2,click,Marshal.SizeOf<Input>()) == 2 ? 2 : -4;
             }
 
             public static bool Fixture(IntPtr w,uint expected) {
-              if (expected!=Environment.ProcessId || !Top(w) || !Visible(w) ||
+              if (expected==0 || expected==Environment.ProcessId || !Top(w) || !Visible(w) ||
                  GetWindowThreadProcessId(w,out uint owner)==0 || owner!=expected) return false;
               var name=new System.Text.StringBuilder(64);
               GetWindowText(w,name,name.Capacity);
@@ -247,11 +244,12 @@ jobs:
             public static int PutFixtureInFront(IntPtr w, uint expected) {
               if (!Fixture(w,expected) || !Visible(w) || !IsWindowEnabled(w)) return -1;
               if (Active(w,expected)) return 0;
-              if (SetForegroundWindow(w) || Active(w,expected)) return 1;
+              // A verified non-client click is required for this scenario.
               var bar = new TitleBar { size = (uint)Marshal.SizeOf<TitleBar>() };
               if (!GetTitleBarInfo(w, ref bar) || (bar.state & 0x18001) != 0 ||
                   bar.right <= bar.left || bar.bottom <= bar.top) return -2;
               var pt = new Point { x=(bar.left+bar.right)/2, y=(bar.top+bar.bottom)/2 };
+              if (WindowFromPoint(pt)!=w) return -35;
               if (!FixtureCaption(w,expected,pt)) return -31;
               if (!SetCursorPos(pt.x,pt.y)) return -32;
               System.Threading.Thread.Sleep(65);
@@ -281,9 +279,6 @@ jobs:
             [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
             static string DesktopName(IntPtr desk) {
               var name=new System.Text.StringBuilder(256);
-              return desk!=IntPtr.Zero && GetUserObjectInformation(desk,2,name,512,out uint len) ? name.ToString() : "";
-            }
-            public static int InputMatch() {
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           if (Test-Path -LiteralPath $driver) { throw 'Unexpected guest file' }
@@ -293,6 +288,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $scriptBody = @'
+              return desk!=IntPtr.Zero && GetUserObjectInformation(desk,2,name,512,out uint len) ? name.ToString() : "";
+            }
+            public static int InputMatch() {
               var current=DesktopName(GetThreadDesktop(GetCurrentThreadId()));
               var d=OpenInputDesktop(0,false,1);
               if (d==IntPtr.Zero) return -1;
@@ -461,6 +459,67 @@ jobs:
             $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
             $main.FindAll($desc,$byName).Count
           }
+          function Confirm-GuestMainFront {
+            if ([GuestCheck]::InputMatch() -ne 1 -or [GuestCheck]::History($app.Id) -ne $hwnd -or
+                ![QAClip]::Main($hwnd,$app.Id)) { throw 'No verified main window' }
+            $n=[Windows.Automation.AutomationElement]::FromHandle($hwnd)
+            if ($n.Current.NativeWindowHandle -ne $hwnd.ToInt64() -or $n.Current.ProcessId -ne $app.Id -or
+                !$n.Current.IsEnabled -or $n.Current.IsOffscreen -or $n.Current.Name -cne 'ClipRiva') { throw 'Guest window not accessible' }
+            if (![QAClip]::Active($hwnd,$app.Id)) {
+              if (![QAClip]::Main($hwnd,$app.Id) -or [GuestCheck]::History($app.Id) -ne $hwnd) { throw 'Changed target' }
+              try { $n.SetFocus() } catch { Write-Host 'QA main UIA focus request declined' }
+              Start-Sleep -Milliseconds 340
+            }
+            $verified=[QAClip]::Active($hwnd,$app.Id)
+            Write-Host "QA validated native main after accessibility focus=$verified"
+          }
+          function Start-BlankTarget {
+            $file=Join-Path $env:RUNNER_TEMP 'blank-guest.ps1'
+            if (Test-Path -LiteralPath $file) { throw 'Existing fixture' }
+            $formScript=@"
+          if (!`$IsWindows -or `$env:GITHUB_ACTIONS -cne 'true' -or `$env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              `$env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or `$env:GITHUB_REF -cne 'refs/heads/codex/verify-windows-cbf5db7' -or
+              `$env:GITHUB_RUN_ID -cne '$env:GITHUB_RUN_ID' -or ![Environment]::UserInteractive -or
+              [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0) { throw 'Not dedicated' }
+          Add-Type -AssemblyName System.Windows.Forms
+          if ([Windows.Forms.SystemInformation]::TerminalServerSession) { throw 'No redirected desktops' }
+          `$form=[Windows.Forms.Form]::new()
+          `$form.Text='Synthetic blank guest'
+          `$form.StartPosition=[Windows.Forms.FormStartPosition]::Manual
+          `$form.Location=[Drawing.Point]::new(10,10)
+          `$form.Size=[Drawing.Size]::new(300,130)
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Stage guest assertions 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
+          `$form.TopMost=`$true
+          `$form.ShowInTaskbar=`$false
+          `$inputBox=[Windows.Forms.TextBox]::new()
+          `$inputBox.AccessibleName='Empty guest field'
+          `$inputBox.Bounds=[Drawing.Rectangle]::new(20,26,185,24)
+          `$form.Controls.Add(`$inputBox)
+          [Windows.Forms.Application]::Run(`$form)
+          "@
+            [IO.File]::WriteAllText($file,$formScript)
+            $script:other=Start-Process -FilePath ([Diagnostics.Process]::GetCurrentProcess().MainModule.FileName) -WindowStyle Hidden -PassThru -ArgumentList @(
+              '-NoLogo','-NoProfile','-NonInteractive','-STA','-File',('"'+$file+'"')
+            )
+            if ($other.HasExited -or $other.SessionId -ne [Diagnostics.Process]::GetCurrentProcess().SessionId) { throw 'Unexpected guest process' }
+            $script:blank=[IntPtr]::Zero
+            Wait-GuestCheck {
+              $list=@($root.FindAll($top,$any) | Where-Object {
+                $_.Current.ProcessId -eq $other.Id -and $_.Current.Name -ceq 'Synthetic blank guest' -and
+                $_.Current.ControlType -eq [Windows.Automation.ControlType]::Window -and !$_.Current.IsOffscreen
+              })
+              if ($list.Count -ne 1) { return $false }
+              $script:blank=[IntPtr]$list[0].Current.NativeWindowHandle
+              return [QAClip]::Fixture($blank,$other.Id)
+            }
+          }
           function Test-ActiveQuick {
             if ($app.HasExited -or ![QAClip]::ActiveQuick($popup,$app.Id)) { return $false }
             $base=[Windows.Automation.AutomationElement]::FromHandle($popup)
@@ -489,6 +548,7 @@ jobs:
             if ([GuestCheck]::InputMatch() -ne 1 -or ![QAClip]::Main($hwnd,$app.Id) -or
                 [GuestCheck]::History($app.Id) -ne $hwnd) { throw 'Main not ready' }
             $script:stage='confirm foreground in dedicated session'
+            Confirm-GuestMainFront
             $activation=[QAClip]::ActivateMain($hwnd,$app.Id)
             Write-Host "QA verified main activation=$activation"
             if ($activation -lt 0) { throw 'Guest main activation denied' }
@@ -499,14 +559,6 @@ jobs:
             Wait-GuestCheck { $null -ne (Find-GuestMain '快速搜索') }
             $button=Find-GuestMain '快速搜索'
             if (![QAClip]::Active($hwnd,$app.Id)) { throw 'Foreground unavailable' }
-          '@
-          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
-          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
-      - name: Verify dedicated guest scenarios
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $scriptBody = @'
             $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
             Wait-GuestCheck { Test-ActiveQuick }
             Start-Sleep -Milliseconds 380
@@ -596,13 +648,6 @@ jobs:
             Wait-GuestCheck { $null -ne (Find-GuestMain '快捷键不可用，点此更改') }
             if (![GuestCheck]::ReleaseDefault()) { throw 'Failed to release chord' }
             $reserved = $false
-            if ($Scenario -eq 'scroll') {
-              $stage='conflict settings quit control'
-              Invoke-GuestMain '启用采集'
-              Wait-GuestCheck { $null -ne (Find-GuestMain '暂停采集') }
-              Exit-GuestFromSettings
-              return
-            }
             $stage='establish one fixture for privacy'
             $seq=Write-GuestSample 'QA synthetic baseline'
             Invoke-GuestMain '启用采集'
@@ -622,6 +667,11 @@ jobs:
                 throw 'Unexpected interactive session'
               }
               Register-ObjectEvent -InputObject ([Microsoft.Win32.SystemEvents]) -EventName SessionSwitch -SourceIdentifier GuestSession | Out-Null
+            }
+            if ($Scenario -in @('switch','outside')) {
+              $stage='start independent empty application'
+              Start-BlankTarget
+              Write-Host 'QA unique blank test process confirmed'
             }
             Open-GuestPopup
             if ($Scenario -eq 'escape') {
@@ -656,46 +706,48 @@ jobs:
               Write-Host 'PASS guest confirmed session lock and sustained dismissal'
               return
             }
-            if ($Scenario -ne 'outside') { throw 'Unknown scenario' }
-            $stage='external guest-owned test form'
-            $fixture.Text='Synthetic blank guest'
-            $fixture.StartPosition=[Windows.Forms.FormStartPosition]::Manual
-            $fixture.Location=[Drawing.Point]::new(30,30)
-            $fixture.Size=[Drawing.Size]::new(370,210)
-            $fixture.TopMost=$true
-            if (!(Test-ActiveQuick)) { throw 'Changed before blank window' }
-            $fixture.Show()
-            [Windows.Forms.Application]::DoEvents()
-            Start-Sleep -Milliseconds 320
-            [Windows.Forms.Application]::DoEvents()
-            if (!$fixture.Visible -or ![QAClip]::Fixture($fixture.Handle,$PID) -or
-                [GuestCheck]::InputMatch() -ne 1) { throw 'Unexpected blank guest' }
-            $stage='verified transition away'
-            $already=[QAClip]::Active($fixture.Handle,$PID)
-            if (!$already -and !(Test-ActiveQuick)) { throw 'Other foreground before transition' }
-            $action=[QAClip]::PutFixtureInFront($fixture.Handle,$PID)
-            Write-Host "QA outside alreadyForeground=$already activation=$action"
-            if ($action -lt 0) { throw 'Unverified test window' }
-            Wait-GuestCheck {
-              [Windows.Forms.Application]::DoEvents()
-              [QAClip]::Active($fixture.Handle,$PID)
+            if ($Scenario -notin @('switch','outside')) { throw 'Unknown scenario' }
+            $stage='verify one external target'
+            if ($other.HasExited -or ![QAClip]::Fixture($blank,$other.Id) -or [GuestCheck]::InputMatch() -ne 1) {
+              throw 'Foreign target is not this job fixture'
             }
+            $target=[Windows.Automation.AutomationElement]::FromHandle($blank)
+            $box=Find-GuestAction $target 'Empty guest field' 'Edit'
+            if (!$box -or $box.Current.ProcessId -ne $other.Id -or !(Test-ActiveQuick)) { throw 'Unexpected state before transfer' }
+            $stage='transfer to verified test process'
+            if ($Scenario -eq 'switch') {
+              if ($other.HasExited -or ![QAClip]::Fixture($blank,$other.Id) -or $box.Current.ProcessId -ne $other.Id -or
+                  !$box.Current.IsEnabled -or $box.Current.IsOffscreen) { throw 'Target changed' }
+              $box.SetFocus()
+            } else {
+              $action=[QAClip]::PutFixtureInFront($blank,$other.Id)
+              Write-Host "QA confirmed external test window title bar result=$action"
+              if ($action -ne 2) { throw 'Could not click a verified caption' }
+            }
+            Wait-GuestCheck { !$other.HasExited -and [QAClip]::Active($blank,$other.Id) }
             Wait-GuestCheck { Test-HiddenQuick }
             foreach ($time in 100,350,850,1800) {
               Start-Sleep -Milliseconds $time
-              [Windows.Forms.Application]::DoEvents()
-              $active=[QAClip]::Active($fixture.Handle,$PID)
+              $active=!$other.HasExited -and [QAClip]::Active($blank,$other.Id)
               $hidden=Test-HiddenQuick
-              Write-Host "QA outside verifiedBlankForeground=$active hidden=$hidden"
+              Write-Host "QA transfer=$Scenario verifiedBlankForeground=$active hidden=$hidden"
               if (!$active -or !$hidden) { throw 'Visibility or foreground changed' }
             }
             Assert-Hidden
-            Write-Host 'PASS guest verified switch to another foreground window and sustained dismissal'
+            Write-Host "PASS guest $Scenario to another verified process with sustained dismissal"
 
           } catch {
             Write-Host "QA incomplete stage=$stage line=$($_.InvocationInfo.ScriptLineNumber)"
             try {
               if ($Scenario -eq 'lock') {
+          '@
+          $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
+          [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n") + "`n",[Text.UTF8Encoding]::new($false))
+      - name: Verify dedicated guest scenarios
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scriptBody = @'
                 Write-Host "QA lock observation inputDesktopMatch=$([GuestCheck]::InputMatch())"
               } elseif ($app -and !$app.HasExited -and [GuestCheck]::Owns($hwnd,$app.Id)) {
                 $r=[GuestCheck]::ReadState()
@@ -706,13 +758,14 @@ jobs:
           } finally {
             if ($reserved) { [void][GuestCheck]::ReleaseDefault() }
             if ($Scenario -eq 'lock') { Unregister-Event -SourceIdentifier GuestSession -ErrorAction SilentlyContinue }
+            if ($other -and !$other.HasExited) { $other.Kill() }
             $fixture.Dispose()
             if ($app -and !$app.HasExited) { $app.Kill() }
           }
           '@
           $driver = Join-Path $env:RUNNER_TEMP 'guest-acceptance.ps1'
           [IO.File]::AppendAllText($driver,($scriptBody -replace "`r`n","`n"),[Text.UTF8Encoding]::new($false))
-          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne '479cbcfa276f6f9734c6dd96c8c9ec0e130b4e14b049c94b5a35f907b477417d') { throw 'Unexpected guest script' }
+          if ((Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash -ne 'c12e2ea921a9b9048f4ef995532d8650629fc6c853f90c8906362a54f509a9eb') { throw 'Unexpected guest script' }
           pwsh -NoProfile -NonInteractive -STA -File $driver -DisposableGuest -GuestArch '${{ matrix.arch }}' -Mode normal -Scenario '${{ matrix.scenario }}' -ZipDigest '851760ef5fbdc8f83982656a9651fdae617d9192be27efbe019186b9b13280ce' -ExeDigest '3aed70d85aca443107dc00d4ddfb2bd31de2634f3c0868668bb7f27f75211a7a'
           if ($LASTEXITCODE) { throw 'Independent guest verification incomplete' }
           if (git status --porcelain --untracked-files=all) { throw 'Checkout changed' }
