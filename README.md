@@ -11,6 +11,7 @@ history is unencrypted. Pause before copying secrets. Windows has no rich media,
 OCR, Local Link, accounts, automation CLI or launch at login.
 If the clipboard is busy when capture starts or resumes, the first completed value
 the app can verify is skipped for privacy. Copy again if needed.
+If a restore reports a busy clipboard, retry manually once the source app finishes.
 See [build and testing](docs/windows/build.md) and [known limitations](docs/windows/validation.md).
 Only use an independently verified Windows ZIP from this project's [Releases](https://github.com/Sealdot/clipriva-source/releases).
 

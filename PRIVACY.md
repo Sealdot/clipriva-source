@@ -10,6 +10,9 @@ format is present. A verified empty start allows the first new copy. If another
 application is still writing or the check fails, ClipRiva skips the first stable
 nonzero sequence it can verify after opening. You may need to copy again.
 Policy changes invalidate queued reads and discard results still in flight.
+If you pause or change exclusions while another app prepares text, that app
+can finish the request. ClipRiva skips the returned text before copying it.
+An overlapping restore reports a busy clipboard. It does not queue a later write.
 Optional exclusions inspect the clipboard owner's executable basename in memory.
 The full path and per-record owner are discarded. With exclusions, unknown owners are skipped.
 Proxies and secret detection can miss sensitive data. Pause before handling secrets.
