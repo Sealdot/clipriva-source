@@ -1,4 +1,4 @@
-name: Diagnose startup with the verified Windows QA artifact
+name: Identify the failing step in disposable Windows UI verification
 on:
   push:
     branches: [codex/verify-windows-e8b0cc2]
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: [windows-2022, windows-2025]
+        image: [windows-2025]
     runs-on: ${{ matrix.image }}
     timeout-minutes: 15
     steps:
@@ -143,7 +143,32 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'Disposable guest required' }
           $exe = Join-Path $env:RUNNER_TEMP '独立 验收\ClipRiva.exe'
-          pwsh -NoProfile -STA -File scripts/windows/disposable.ps1 -Exe $exe -DisposableGitHubRunner
+          # Leave the checkout untouched. Add failure line numbers only to a temporary harness.
+          $test = Get-Content -LiteralPath 'scripts/windows/disposable.ps1' -Raw
+          $normal = $test.Replace("`r`n","`n")
+          $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($normal)))
+          if ($digest -ne 'ec00997a9c573a6f7be0eeced38a627cfc8d80a3d940dca8da0e97313a273021') { throw 'Unexpected test harness' }
+          $marker = '  throw "Disposable check failed at $stage"'
+          if (!$normal.Contains($marker)) { throw 'Missing failure handler' }
+          $notes = @'
+            $failed = $_
+            $lines = [regex]::Matches($failed.ScriptStackTrace,'(?i)line (\d+)') | ForEach-Object { $_.Groups[1].Value }
+            Write-Host ("QA failing lines " + ($lines -join ',') + " type " + $failed.Exception.GetType().Name)
+            if ($null -ne $value) {
+              try {
+                $matched = $value.Current.Value -ceq '纸船'
+                $focused = $inputBox.Current.HasKeyboardFocus
+                $tree = [Windows.Automation.AutomationElement]::FromHandle($script:window)
+                $row = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'恢复到剪贴板')
+                $count = $tree.FindAll([Windows.Automation.TreeScope]::Descendants,$row).Count
+                Write-Host "QA synthetic query applied=$matched input focused=$focused restore buttons=$count"
+              } catch { Write-Host 'QA input inaccessible after failure' }
+            }
+            throw "Disposable check failed at $stage"
+          '@
+          $file = Join-Path $env:RUNNER_TEMP 'test-line-report.ps1'
+          [IO.File]::WriteAllText($file,$normal.Replace($marker,$notes))
+          pwsh -NoProfile -STA -File $file -Exe $exe -DisposableGitHubRunner
           if ($LASTEXITCODE) { throw 'Disposable integration incomplete' }
       - name: Require the original private desktop check as well
         if: ${{ !cancelled() && steps.extraction.outcome == 'success' }}
