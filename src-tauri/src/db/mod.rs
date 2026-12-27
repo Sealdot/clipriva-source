@@ -3207,8 +3207,18 @@ impl Database {
         preferences: &CapturePreferences,
         candidates: &[CleanupCandidate],
     ) -> AppResult<u32> {
+        if candidates.is_empty() {
+            return Ok(0);
+        }
         let deleted_at = timestamp();
         let maximum_retention_days = recycle_bin_max_retention_days(preferences);
+        // Reuse the update for bulk clear and for retention enforced before a search.
+        let mut move_item = connection.prepare(
+            "UPDATE clipboard_items
+             SET deleted_at = ?1,
+                 recycle_expires_at = ?2
+             WHERE id = ?3 AND deleted_at IS NULL",
+        )?;
         let mut moved = 0_u32;
         for candidate in candidates {
             let recycle_expires_at = recycle_expiry_for(
@@ -3216,13 +3226,8 @@ impl Database {
                 &deleted_at,
                 maximum_retention_days,
             );
-            moved += connection.execute(
-                "UPDATE clipboard_items
-                 SET deleted_at = ?1,
-                     recycle_expires_at = ?2
-                 WHERE id = ?3 AND deleted_at IS NULL",
-                params![deleted_at, recycle_expires_at, candidate.id],
-            )? as u32;
+            moved +=
+                move_item.execute(params![deleted_at, recycle_expires_at, candidate.id])? as u32;
         }
         Ok(moved)
     }
@@ -5627,6 +5632,34 @@ mod tests {
             })
             .unwrap();
         assert_eq!(explicit.moved_to_recycle_bin_count, 1);
+    }
+
+    #[test]
+    fn bulk_clear_recycles_each_unpinned_row_once() {
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let pinned = db.capture_text("pinned", None).unwrap().unwrap();
+        db.toggle_pin(&pinned.id).unwrap();
+        let mut ids = ["first", "second", "third"]
+            .map(|text| db.capture_text(text, None).unwrap().unwrap().id);
+        let request = ClipboardCleanupRequest {
+            scope: ClipboardCleanupScope::AllUnpinned,
+            item_ids: Vec::new(),
+            include_pinned: false,
+        };
+        let moved = db.move_to_recycle_bin(&request).unwrap();
+        assert_eq!(moved.moved_to_recycle_bin_count, 3);
+        let repeated = db.move_to_recycle_bin(&request).unwrap();
+        assert_eq!(repeated.moved_to_recycle_bin_count, 0);
+        assert!(db.get_by_id(&pinned.id).unwrap().is_pinned);
+        let mut recycled = db.recycle_bin_items(10).unwrap();
+        ids.sort();
+        recycled.sort_by(|a, b| a.item.id.cmp(&b.item.id));
+        assert_eq!(recycled.len(), ids.len());
+        for (entry, id) in recycled.iter().zip(ids) {
+            assert_eq!(entry.item.id, id);
+            assert_eq!(entry.deleted_at, recycled[0].deleted_at);
+            assert_eq!(entry.recycle_expires_at, recycled[0].recycle_expires_at);
+        }
     }
 
     #[test]
