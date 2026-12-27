@@ -1,0 +1,40 @@
+{
+  "identifier": "com.clipriva.desktop.windows-preview",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "ClipRiva",
+        "width": 920,
+        "height": 634,
+        "minWidth": 740,
+        "minHeight": 508,
+        "center": true,
+        "focus": false
+      },
+      {
+        "label": "quick-paste",
+        "title": "ClipRiva 快速搜索",
+        "width": 600,
+        "height": 454,
+        "minWidth": 400,
+        "minHeight": 312,
+        "center": true,
+        "resizable": false,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "shortDescription": "Local text clipboard history for Windows",
+    "longDescription": "An opt-in, offline text-only Windows preview."
+  }
+}

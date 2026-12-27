@@ -1,5 +1,11 @@
 # Dependency and license inventory
 
+Windows preview 1 consolidates @tauri-apps/api on the existing 2.12.3 resolution. The Windows direct additions and targeted
+Rust lock refresh are documented in [the Windows review](../windows/validation.md).
+mdns-sd, snow, subtle, tokio, x25519-dalek, zeroize, the clipboard plugin and autostart
+are no longer direct Windows dependencies. Some libraries, including tokio, remain transitive.
+Windows has no changes to macOS-specific Objective-C or Keychain dependencies.
+
 Remaining-PR update (2026-10-16): Tauri 2.12.1 / build tooling 2.7.1, global-shortcut
 2.4.0, mdns-sd 0.21.5, sha2 0.11.0, x25519-dalek 3.0.0 and tokio 1.53.2. The runtime
 and plugin graph requires Rust 1.90; validation remains pinned to 1.97.1. See the
@@ -41,7 +47,7 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | Dependency | Version | Purpose | License | Direct | Risk |
 | --- | --- | --- | --- | --- | --- |
 | `@tanstack/react-query` | 5.101.4 | Frontend query/cache state | MIT | Yes | Low |
-| `@tauri-apps/api` | 2.11.1 | Typed frontend access to Tauri | Apache-2.0 OR MIT | Yes | Low |
+| `@tauri-apps/api` | 2.12.3 | Typed frontend access to Tauri | Apache-2.0 OR MIT | Yes | Low |
 | `@tauri-apps/plugin-clipboard-manager` | 2.4.2 | Clipboard plugin bindings | MIT OR Apache-2.0 | Yes | Low |
 | `lucide-react` | 1.55.0 | UI icons | ISC; Feather-derived icons retain MIT notices | Yes | Low |
 | `react` | 19.2.8 | UI runtime | MIT | Yes | Low |
@@ -65,26 +71,27 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | Dependency | Version | Purpose | License | Direct | Risk |
 | --- | --- | --- | --- | --- | --- |
 | `block2` | 0.6.2 | Own the copied Objective-C block used by the macOS Network.framework Local Link path monitor callback | MIT | Yes, macOS | Low; already present in the locked transitive graph, now explicit because production code uses its API directly |
-| `chrono` | 0.4.45 | Time handling | MIT OR Apache-2.0 | Yes | Low |
+| `chrono` | 0.4.46 | Time handling | MIT OR Apache-2.0 | Yes | Unmaintained, track replacement |
 | `mdns-sd` | 0.21.5 | Native allow-listed Bonjour/mDNS discovery for explicitly enabled Local Link | Apache-2.0 OR MIT | Yes | Medium; network-boundary code, default-off Preview/Alpha and real-Mac gate required |
 | `objc2` | 0.6.4 | macOS Objective-C bindings | MIT | Yes, macOS | Low |
 | `objc2-app-kit` | 0.3.2 | macOS AppKit bindings | MIT | Yes, macOS | Low |
 | `objc2-foundation` | 0.3.2 | macOS Foundation bindings | MIT | Yes, macOS | Low |
 | `objc2-vision` | 0.3.2 | Manual local image-text extraction through macOS Vision | Zlib OR Apache-2.0 OR MIT | Yes, macOS | Low; system-framework binding only, no remote model, network route or new permission |
-| `rusqlite` | 0.37.0 | SQLite persistence | MIT | Yes | Low |
-| `serde` | 1.0.229 | Serialization | MIT OR Apache-2.0 | Yes | Low |
-| `serde_json` | 1.0.151 | JSON serialization | MIT OR Apache-2.0 | Yes | Low |
+| `rusqlite` | 0.41.1 | SQLite persistence | MIT | Yes | Low |
+| `serde` | 1.0.230 | Serialization | MIT OR Apache-2.0 | Yes | Low |
+| `serde_json` | 1.0.157 | JSON serialization | MIT OR Apache-2.0 | Yes | Low |
 | `sha2` | 0.11.0 | Content hashing | MIT OR Apache-2.0 | Yes | Low |
-| `snow` | 0.10.0 | Noise XX handshake and encrypted framing for explicitly paired Local Link peers | Apache-2.0 OR MIT | Yes | Medium; security-critical protocol code, loopback is not real-Mac evidence |
+| `snow` | 0.10.3 | Noise XX handshake and encrypted framing for explicitly paired Local Link peers | Apache-2.0 OR MIT | Yes | Medium; security-critical protocol code, loopback is not real-Mac evidence |
 | `subtle` | 2.6.1 | Constant-time comparison for identity/fingerprint validation | BSD-3-Clause | Yes | Medium; security-sensitive comparison primitive |
 | `tauri` | 2.12.1 | Desktop runtime | MIT OR Apache-2.0 | Yes | Low |
 | `tauri-build` | 2.7.1 | Tauri build integration | MIT OR Apache-2.0 | Yes, build | Low |
 | `tauri-plugin-autostart` | 2.5.1 | Optional launch-at-login | MIT OR Apache-2.0 | Yes | Low |
-| `tauri-plugin-clipboard-manager` | 2.3.2 | Native clipboard integration | MIT OR Apache-2.0 | Yes | Low |
+| `tauri-plugin-clipboard-manager` | 2.4.2 | Native clipboard integration | MIT OR Apache-2.0 | Yes | Low |
 | `tauri-plugin-global-shortcut` | 2.4.0 | Global shortcut support | MIT OR Apache-2.0 | Yes | Low |
-| `thiserror` | 2.0.19 | Error definitions | MIT OR Apache-2.0 | Yes | Low |
-| `tokio` | 1.53.2 | Async runtime | MIT | Yes | Low |
+| `thiserror` | 2.0.24 | Error definitions | MIT OR Apache-2.0 | Yes | Low |
+| `tokio` | 1.54.2 | Async runtime | MIT | Yes | Low |
 | `uuid` | 1.24.0 | Local identifiers | MIT OR Apache-2.0 | Yes | Low |
+| `windows-sys` | 0.61.2 | Win32 text clipboard, owner query and memory handles | MIT OR Apache-2.0 | Yes, Windows only | Sensitive native I/O, isolated adapter and no raw web permission |
 | `x25519-dalek` | 3.0.0 | X25519 static-key generation and public-key derivation for the candidate identity | BSD-3-Clause | Yes | Medium; security-critical identity primitive |
 | `zeroize` | 1.9.0 | Clear owned Local Link identity and pending-plaintext buffers on drop | Apache-2.0 OR MIT | Yes | Medium; best-effort secret-buffer hygiene, not a platform memory guarantee |
 | `security-framework` | 3.7.0 | Store the versioned Local Link identity in macOS Keychain | MIT OR Apache-2.0 | Yes, macOS | Medium; OS credential-store lifecycle and accessibility require real-Mac review |

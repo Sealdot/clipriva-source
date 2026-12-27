@@ -1,5 +1,9 @@
 # ClipRiva roadmap
 
+Windows 11 x64 has a separate [offline text preview](docs/windows/guide.md).
+Real disposable-session validation, signing and broader Windows compatibility remain separate gates.
+The macOS feature roadmap below does not imply feature parity.
+
 This roadmap describes direction, not a fixed delivery commitment. Scope and timing may change based
 on user feedback and project resources.
 

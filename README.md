@@ -2,6 +2,18 @@
 
 [简体中文](README.zh-CN.md) | English
 
+## Windows 11 x64 preview
+
+The [Windows guide](docs/windows/guide.md) covers the unsigned, Simplified Chinese text-only
+preview. Enable capture explicitly, copy new plain text, open Quick Paste with **Ctrl + Shift + Space**,
+search and press Enter to restore the selection. Paste manually with Ctrl + V. Local SQLite
+history is unencrypted. Pause before copying secrets. Windows has no rich media, automated paste,
+OCR, Local Link, accounts, automation CLI or launch at login.
+See [build and testing](docs/windows/build.md) and [known limitations](docs/windows/validation.md).
+Only use an independently verified Windows ZIP from this project's [Releases](https://github.com/Sealdot/clipriva-source/releases).
+
+## macOS source preview
+
 **Find and reuse something you copied earlier.** ClipRiva is a macOS clipboard-history tool:
 copy two pieces of text, open Quick Paste, search for the earlier one, and press Enter to put it
 back on the system clipboard. Then paste it in your original app with `Command + V`.
@@ -9,10 +21,10 @@ back on the system clipboard. Then paste it in your original app with `Command +
 The core workflow keeps History on your Mac and needs no account or remote service. You can also
 browse copied text, images, rich text and file references in the History workspace.
 
-## Public source preview
+### Public macOS source preview
 
-This repository, [Sealdot/clipriva-source](https://github.com/Sealdot/clipriva-source), publishes
-**source code and source packages**, not a stable app or a signed and notarized installer.
+This repository, [Sealdot/clipriva-source](https://github.com/Sealdot/clipriva-source), provides
+**macOS source code and source packages**. Stable macOS binaries and notarized installers remain pending.
 
 - [Browse the current source](https://github.com/Sealdot/clipriva-source/tree/main) or use the
   development paths below. `main` includes updates made after the frozen preview.

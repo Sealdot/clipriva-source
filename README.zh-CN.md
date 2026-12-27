@@ -2,6 +2,18 @@
 
 简体中文 | [English](README.md)
 
+## Windows 11 x64 纯文本预览
+
+[Windows 使用指南](docs/windows/guide.md)介绍简体中文便携预览版。明确启用后只记录新复制的普通文本。
+按 **Ctrl + Shift + 空格** 搜索，回车恢复选中内容，再手动按 Ctrl + V 粘贴。历史保存在本机未加密的
+SQLite 数据库中，复制机密内容前请暂停。Windows 暂不支持图片、富文本、文件、模拟直接粘贴、OCR、
+Local Link、账号、自动化 CLI 或开机启动。
+
+预览版未签名。请仅使用本项目[发布页](https://github.com/Sealdot/clipriva-source/releases)中经过复核的
+Windows ZIP。另见[构建说明](docs/windows/build.md)和[验收范围与限制](docs/windows/validation.md)。
+
+## macOS 源码预览
+
 **找回并复用之前复制的内容。** ClipRiva 是面向 macOS 的剪贴板历史工具：复制两段文本，
 唤出 Quick Paste，搜索较早的那段，按 Enter 将它恢复到系统剪贴板，再回到原应用用
 `Command + V` 粘贴。
@@ -9,10 +21,10 @@
 核心流程将 History 保留在你的 Mac 上，不需要账号或远程服务。你也可以在历史工作区
 浏览复制过的文本、图片、富文本和文件引用。
 
-## 公开源码预览
+### macOS 公开源码预览
 
-本仓库 [Sealdot/clipriva-source](https://github.com/Sealdot/clipriva-source) 公开的是
-**源码和源码包**，不是稳定 App，也不是已签名、公证的安装包。
+本仓库 [Sealdot/clipriva-source](https://github.com/Sealdot/clipriva-source) 公开了 **macOS 源码和源码包**。
+稳定版 Mac App 和签名公证安装包仍待验证。
 
 - [浏览当前源码](https://github.com/Sealdot/clipriva-source/tree/main)，或按下方开发路径运行。
   `main` 包含冻结预览之后的更新。

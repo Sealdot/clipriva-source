@@ -2,7 +2,21 @@ import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react(),
+    {
+      name: "clipriva-platform-entry",
+      transformIndexHtml: {
+        order: "pre",
+        handler: (html) =>
+          process.env.TAURI_ENV_PLATFORM === "windows" || process.platform === "win32"
+            ? html
+                .replace("/src/main.tsx", "/src/windows/main.tsx")
+                .replace('lang="en"', 'lang="zh-CN"')
+            : html,
+      },
+    },
+  ],
   clearScreen: false,
   server: {
     port: 1420,

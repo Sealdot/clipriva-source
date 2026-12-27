@@ -1,5 +1,9 @@
 # Release checklist
 
+For a separate Windows x64 prerelease, additionally follow the [Windows checklist](../windows/build.md)
+and [validation matrix](../windows/validation.md). Keep the macOS source tag and downloads intact.
+The Windows ZIP must have its own tag, explicit unsigned preview status and tested checksums.
+
 This checklist prepares a release; it does not authorize publication by itself. Do not publish an
 unsigned, unnotarized, or unverified artifact as an official stable macOS release.
 

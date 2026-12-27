@@ -1,5 +1,15 @@
 # ClipRiva Core architecture
 
+## Windows 11 preview
+
+The Windows entry point binds a separate React workspace to a small Tauri command registry.
+A per-profile exclusive lock protects a single SQLite owner. A worker polls Win32 sequence
+numbers, reads bounded Unicode data outside the state lock and validates the generation before
+persistence. Consent, pause, exclusions and writes invalidate pending probes. Contention retries
+on a later tick. Restore is explicit and limited to an active text ID. The tray remains usable
+when the shortcut is unavailable. No Unix socket or Local Link runtime is built on Windows.
+See [data flow](privacy/data-flow.md) and [checks](windows/validation.md).
+
 ## Design goals
 
 1. Clipboard capture must remain useful with no account, network or model.

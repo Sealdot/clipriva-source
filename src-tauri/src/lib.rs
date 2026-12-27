@@ -1,21 +1,38 @@
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::run;
+
+#[cfg_attr(windows, allow(dead_code))]
 mod actions;
+#[cfg(not(windows))]
 pub mod automation;
 mod clipboard;
+#[cfg(not(windows))]
 mod clipboard_stack;
+#[cfg(not(windows))]
 mod commands;
 pub mod context;
+#[cfg_attr(windows, allow(dead_code))]
 mod db;
 mod error;
 mod hashing;
+#[cfg(not(windows))]
 mod local_link;
+#[cfg(not(windows))]
 mod macos_ocr;
+#[cfg_attr(windows, allow(dead_code))]
 mod media;
+#[cfg_attr(windows, allow(dead_code))]
 mod models;
+#[cfg(not(windows))]
 mod quick_paste;
+#[cfg(not(windows))]
 mod state;
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 mod tray;
 
+#[cfg(not(windows))]
 use std::sync::Arc;
 
 #[cfg(desktop)]
@@ -23,12 +40,14 @@ use tauri::Emitter;
 use tauri::Manager;
 #[cfg(desktop)]
 use tauri::{PhysicalPosition, PhysicalSize};
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 use tauri_plugin_global_shortcut::{
     Builder as GlobalShortcutBuilder, GlobalShortcutExt, Shortcut, ShortcutState,
 };
 
+#[cfg(not(windows))]
 use crate::db::Database;
+#[cfg(not(windows))]
 use crate::state::AppState;
 
 #[cfg(desktop)]
@@ -42,6 +61,7 @@ pub(crate) fn toggle_quick_paste_window(app: &tauri::AppHandle) {
         return;
     }
 
+    #[cfg(not(windows))]
     if let Some(state) = app.try_state::<quick_paste::QuickPasteState>() {
         state.remember_frontmost_application();
     }
@@ -124,6 +144,7 @@ pub(crate) fn reveal_main_window(app: &tauri::AppHandle) {
     let _ = window.set_focus();
 }
 
+#[cfg(not(windows))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_clipboard_manager::init());
@@ -301,7 +322,7 @@ pub fn run() {
     });
 }
 
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 pub(crate) fn replace_global_shortcuts(
     app: &tauri::AppHandle,
     previous: &crate::clipboard::policy::CapturePreferences,
@@ -331,7 +352,7 @@ pub(crate) fn replace_global_shortcuts(
     Ok(())
 }
 
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 pub(crate) fn restore_global_shortcuts(
     app: &tauri::AppHandle,
     previous: &crate::clipboard::policy::CapturePreferences,

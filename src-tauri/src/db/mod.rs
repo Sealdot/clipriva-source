@@ -19,6 +19,7 @@ use crate::actions::{
     LocalTextAction, LocalTextActionPreview, LocalTextPipelineStep, LocalTextTransform,
     TextActionExecution,
 };
+#[cfg(not(windows))]
 use crate::automation::runtime::AutomationPreferences;
 use crate::clipboard::image_capture::{store_captured_image, CapturedImage};
 use crate::clipboard::policy::{
@@ -1676,6 +1677,7 @@ impl Database {
         apply_local_text_pipeline(&action.steps, input)
     }
 
+    #[cfg(not(windows))]
     pub fn automation_preferences(&self) -> AppResult<AutomationPreferences> {
         let connection = self.connection.lock().expect("database mutex poisoned");
         connection
@@ -1698,6 +1700,7 @@ impl Database {
             .map_err(AppError::from)
     }
 
+    #[cfg(not(windows))]
     pub fn update_automation_preferences(
         &self,
         preferences: &AutomationPreferences,

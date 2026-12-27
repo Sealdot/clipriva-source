@@ -1,5 +1,6 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
+  "platforms": ["macOS", "linux", "iOS", "android"],
   "identifier": "main-capability",
   "description": "Permissions available to ClipRiva's trusted application windows.",
   "windows": ["main", "quick-paste"],

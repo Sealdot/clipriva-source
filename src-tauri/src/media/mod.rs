@@ -358,6 +358,7 @@ fn verify_private_directory(path: &Path) -> BlobStorageResult<()> {
     ensure_directory_type_and_permissions(path, &metadata)
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn ensure_directory_type_and_permissions(
     path: &Path,
     metadata: &Metadata,
@@ -372,6 +373,7 @@ fn ensure_directory_type_and_permissions(
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn ensure_private_file(file: &File, metadata: &Metadata) -> BlobStorageResult<()> {
     #[cfg(unix)]
     if metadata.permissions().mode() & 0o777 != 0o600 {
@@ -380,12 +382,14 @@ fn ensure_private_file(file: &File, metadata: &Metadata) -> BlobStorageResult<()
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn set_private_file_permissions(file: &File) -> io::Result<()> {
     #[cfg(unix)]
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn ensure_same_file_identity(before: &Metadata, opened: &Metadata) -> BlobStorageResult<()> {
     #[cfg(unix)]
     if before.dev() != opened.dev() || before.ino() != opened.ino() {
@@ -394,6 +398,7 @@ fn ensure_same_file_identity(before: &Metadata, opened: &Metadata) -> BlobStorag
     Ok(())
 }
 
+#[cfg_attr(not(unix), allow(unused_variables))]
 fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
@@ -500,9 +505,10 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::net::UnixListener;
 
+    #[cfg(unix)]
+    use super::ensure_same_file_identity;
     use super::{
-        ensure_same_file_identity, BlobInput, BlobKind, BlobStorageError, BlobStore,
-        ImageDimensions, MAX_AUTOMATIC_BLOB_BYTES,
+        BlobInput, BlobKind, BlobStorageError, BlobStore, ImageDimensions, MAX_AUTOMATIC_BLOB_BYTES,
     };
 
     fn test_store() -> (BlobStore, std::path::PathBuf) {

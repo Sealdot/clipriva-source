@@ -1,5 +1,24 @@
 # ClipRiva privacy and data handling
 
+## Windows 11 text preview
+
+Capture is off until explicit consent. The tray can pause and resume it. Only subsequent
+clipboard changes are sampled. Reopening, resuming and editing exclusions discard existing
+contents. Optional exclusions inspect the clipboard owner's executable basename in memory.
+The full path and per-record owner are discarded. With exclusions, unknown owners are skipped.
+Proxies and secret detection can miss sensitive data. Pause before handling secrets.
+
+Plaintext, searchable derivatives, usage metadata, recycle state and preferences persist in
+the per-user Windows preview [data folder](docs/windows/guide.md) without application-level
+encryption. The local policy may retain a reason and timestamp for a rejected value. No raw
+clipboard text enters diagnostic events, tray labels, crash reports sent by the app or logs.
+The WebView receives bounded history previews. Restoring writes text to the system clipboard,
+visible to other software and potentially OS history or synchronization. No automatic paste,
+app networking, telemetry, export, account, automation service, login startup or Local Link
+runs in this build. Windows and WebView2 policies remain independent. Deletion is logical.
+
+## macOS
+
 - **Effective status:** local-first ClipRiva `2.0.0-alpha.1` engineering candidate, default-off Labs
   and local automation, manual-only OCR, and default-off Local Link Preview
 - **Project owner and contact:** Sealdot404 — `sealdot404@gmail.com`

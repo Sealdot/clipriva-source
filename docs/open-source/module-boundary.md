@@ -1,5 +1,17 @@
 # Open-source module boundary
 
+## Windows preview boundary
+
+Windows builds use src/windows and src-tauri/src/windows with clipboard/windows_monitor.rs.
+They reuse shared classification, capture policy, database migrations, search and deletion.
+Only history, recycle, explicit restoration, preferences and local window commands are registered.
+Webviews have event listen/unlisten permissions only. The Win32 adapter owns clipboard and
+optional process-name access. The automation server/CLI, local peer service, macOS OCR, direct
+paste, login plugin and clipboard plugin are outside the Windows runtime. Dormant shared schema
+tables and pure helpers do not enable those features. See [validation](../windows/validation.md).
+
+## Existing macOS boundary
+
 - **Assessment date:** 2026-08-23
 - **Status:** ClipRiva `2.0.0-alpha.1` engineering-candidate boundary record; this document does not
   authorize publication, a tag, signing, notarization or release.

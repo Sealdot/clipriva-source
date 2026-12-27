@@ -1,5 +1,16 @@
 # ClipRiva repository threat model
 
+## Windows text preview supplement
+
+Treat clipboard owners, data lengths, encoding, labels and text as untrusted. Bound HGLOBAL
+reads, require a terminator and valid UTF-16, close on every path, render text without HTML
+and resolve copy requests by active database ID. Do not use foreground attribution. Exclude
+unknown owners when a deny list exists. A broker can still obscure origin. The sensitivity
+heuristic is incomplete. Other processes in the same account may access the profile, clipboard,
+OS backups or WebView data. This build assumes a trusted Windows account and installed runtime.
+No arbitrary path, process, URL, socket, raw clipboard or keystroke IPC is exposed.
+[Windows tests and remaining manual gates](../windows/validation.md) cover this surface.
+
 - **Status:** normative security model for the current repository
 - **Last reviewed:** 2026-08-12
 - **Scope:** ClipRiva 2.0 Core, Saved/Collections, Privacy Activity, sequential Queue, Privacy Cover,

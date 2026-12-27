@@ -1,0 +1,7 @@
+{
+  "identifier": "windows-events",
+  "description": "Local windows listen for content-free history and focus events.",
+  "platforms": ["windows"],
+  "windows": ["main", "quick-paste"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

@@ -1,5 +1,15 @@
 # Third-party notices
 
+## Windows x64 preview
+
+The Windows build uses windows-sys 0.61.2 (MIT OR Apache-2.0) for native clipboard and
+process queries, existing project icons, Lucide icons and system fonts. No new artwork or
+fonts are redistributed. The portable ZIP includes DEPENDENCIES.txt with the Windows Rust
+graph, bundled frontend attribution, unmodified MPL source links, Microsoft.Web.WebView2
+1.0.3800.47 loader license and notices, plus RUST-COPYRIGHT.html. SQLite is bundled via
+libsqlite3-sys. Windows and the installed WebView2 Runtime are external prerequisites.
+See the public repository's docs/windows/build.md for verification details.
+
 The public source preview adds no vendored code or asset. CI uses upstream `cargo-audit` 0.22.2
 (MIT OR Apache-2.0), verified by pinned release-asset SHA-256, and RustSec advisory data
 (CC0-1.0). These are downloaded development tools/data, not shipped application dependencies.

@@ -1,5 +1,19 @@
 # ClipRiva data flow
 
+## Windows 11 preview
+
+Consent and pause state in local preferences gate a sequence-number baseline. A background
+poll checks for changes. Under an open clipboard, consult optional owner exclusions before
+reading text. Skip unknown owners when configured, non-text offers and recognized opt-outs.
+Reject stale revisions after pause, resume or restore. Run the shared sensitive policy before
+normalization, hash, index, history and occurrence writes. Only reason/time can accompany a
+rejected sensitive capture. Keep owner names out of records. Read results through eight native
+commands and content-free refresh events. A selected active ID resolves to its full local
+text and a single Unicode clipboard write. The user pastes manually. No outgoing application
+transport. See [retention, storage and deletion](../windows/guide.md).
+
+## macOS
+
 - **Assessment date:** 2026-08-23
 - **Scope:** ClipRiva `2.0.0-alpha.1` local product boundary, default-off Labs and automation,
   manual-only OCR and default-off Local Link Preview

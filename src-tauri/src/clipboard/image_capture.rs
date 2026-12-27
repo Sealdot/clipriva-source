@@ -7,7 +7,9 @@
 
 use std::fmt;
 
+#[cfg(not(windows))]
 use tauri::AppHandle;
+#[cfg(not(windows))]
 use tauri_plugin_clipboard_manager::ClipboardExt;
 
 use crate::media::{
@@ -64,6 +66,7 @@ impl CapturedImage {
 }
 
 /// Reads and encodes the current system image without writing it to disk.
+#[cfg(not(windows))]
 pub fn read_system_image(app: &AppHandle) -> Result<CapturedImage, ImageCaptureError> {
     let image = app
         .clipboard()

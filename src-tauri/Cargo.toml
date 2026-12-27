@@ -16,23 +16,27 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
-mdns-sd = { version = "0.21.5", default-features = false, features = ["async"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41.1", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-snow = "0.10.0"
-subtle = "2.6"
 tauri = { version = "2", features = ["tray-icon"] }
-tauri-plugin-clipboard-manager = "2"
 thiserror = "2"
-tokio = { version = "1", features = ["time"] }
 uuid = { version = "1", features = ["v4"] }
-x25519-dalek = { version = "3", features = ["static_secrets"] }
-zeroize = "1.8"
 
 [target."cfg(not(any(target_os = \"android\", target_os = \"ios\")))".dependencies]
 tauri-plugin-global-shortcut = "2.3.2"
+
+[target.'cfg(not(windows))'.dependencies]
+mdns-sd = { version = "0.21.5", default-features = false, features = ["async"] }
+snow = "0.10.0"
+subtle = "2.6"
+tauri-plugin-clipboard-manager = "2"
+tokio = { version = "1", features = ["time"] }
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+zeroize = "1.8"
+
+[target.'cfg(not(any(windows, target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-autostart = "2.5.1"
 
 [target."cfg(target_os = \"macos\")".dependencies]
@@ -47,3 +51,9 @@ objc2-vision = { version = "0.3.2", default-features = false, features = [
   "VNRequestHandler",
 ] }
 security-framework = "3.7.0"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+  "Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory",
+  "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
+] }

@@ -6,6 +6,17 @@ All notable changes to ClipRiva are documented in this file. The format follows
 
 ## [Unreleased]
 
+### Windows preview 1
+
+- Add an opt-in Windows 11 x64 text history workspace and tray, pause/resume, exclusion handling,
+  key conflict recovery, Quick Paste clipboard restoration and recycle-bin controls.
+- Separate the Windows native command surface, webview permissions and local profile from macOS.
+- Align the Tauri API and clipboard plugin versions across both lockfiles.
+- Refresh the Rust lockfile for advisories, including the shared SQLite binding and
+  non-Windows Local Link dependencies. The data schema and application version stay unchanged.
+- Add synthetic regression tests, private-desktop smoke checks and portable ZIP packaging.
+  See [Windows evidence and limitations](docs/windows/validation.md).
+
 ## [2.0.0-alpha.1 source preview] - 2026-10-08
 
 Frozen source development preview based on `b4ec2fe`, with independent allow-listed history.

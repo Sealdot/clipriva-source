@@ -1,5 +1,15 @@
 # SBOM and transitive-license review
 
+## Windows text preview 1
+
+The locked review found 115 installed Windows pnpm components, 261 Windows MSVC Rust
+registry packages, 337 macOS ARM64 Rust registry packages and 528 all-platform Rust
+registry packages. None had missing, unsupported or restricted-without-alternative metadata.
+The two all-target r-efi entries retain an unrestricted option. The Windows graph includes
+unmodified MPL-2.0 components. The ZIP provides their source locations, license texts and
+separate Microsoft loader attribution. See [the Windows record](../windows/validation.md).
+This is separate from security review and from verification of the final signed or published artifact.
+
 ## Remaining PRs rerun (2026-10-16)
 
 [The compatibility review](remaining-prs-review-2026-10-16.md) records 117 installed Node
