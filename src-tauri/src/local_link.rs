@@ -20,10 +20,12 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{params, OptionalExtension, Row};
 use sha2::{Digest, Sha256};
+use time::{SignedDuration, UtcDateTime};
 use zeroize::Zeroizing;
+
+use crate::clock::{format_utc, from_millis, now_millis, parse_utc, unix_millis};
 
 use crate::db::{
     Database, LocalLinkCopyClaimOutcome, LocalLinkCopyEffectState, LocalLinkSaveFinalization,
@@ -482,12 +484,9 @@ impl LocalLinkService {
     pub fn new(database: Arc<Database>) -> AppResult<Arc<Self>> {
         database.with_local_link_connection(|connection| {
             let timestamp = now();
-            let reconciliation_deadline = timestamp_from_millis(
-                Utc::now()
-                    .timestamp_millis()
-                    .saturating_add(STATUS_RECONCILIATION_BUDGET_MS),
-            );
-            expire_trusted_devices_with_connection(connection, Utc::now())?;
+            let reconciliation_deadline =
+                timestamp_from_millis(now_millis().saturating_add(STATUS_RECONCILIATION_BUDGET_MS));
+            expire_trusted_devices_with_connection(connection, UtcDateTime::now())?;
             connection.execute(
                 "UPDATE local_link_transfers
                  SET status = 'failed', failure_reason = 'payloadUnavailable',
@@ -987,7 +986,7 @@ impl LocalLinkService {
             .expect("Local Link runtime mutex poisoned");
         runtime
             .reconciliation_paused_at_ms
-            .get_or_insert_with(|| Utc::now().timestamp_millis());
+            .get_or_insert_with(now_millis);
     }
 
     /// Extend every persisted reconciliation deadline by a known lifecycle
@@ -1002,10 +1001,7 @@ impl LocalLinkService {
         let Some(paused_at_ms) = paused_at_ms else {
             return Ok(());
         };
-        let paused_ms = Utc::now()
-            .timestamp_millis()
-            .saturating_sub(paused_at_ms)
-            .max(0);
+        let paused_ms = now_millis().saturating_sub(paused_at_ms).max(0);
         if paused_ms > 0 {
             self.database.with_local_link_connection(|connection| {
                 let transaction = connection.unchecked_transaction()?;
@@ -1021,22 +1017,20 @@ impl LocalLinkService {
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(statement);
                 for (transfer_id, expires_at) in deadlines {
-                    let deadline = DateTime::parse_from_rfc3339(&expires_at)
-                        .map_err(|_| {
+                    let deadline = parse_utc(&expires_at)
+                        .and_then(|deadline| {
+                            deadline.checked_add(SignedDuration::milliseconds(paused_ms))
+                        })
+                        .ok_or_else(|| {
                             AppError::InvalidInput(
                                 "Local Link reconciliation deadline is invalid.".to_owned(),
                             )
-                        })?
-                        .with_timezone(&Utc)
-                        + chrono::Duration::milliseconds(paused_ms);
+                        })?;
                     transaction.execute(
                         "UPDATE local_link_transfers SET expires_at = ?1
                          WHERE id = ?2 AND direction = 'outgoing'
                            AND status = 'reconciling'",
-                        params![
-                            deadline.to_rfc3339_opts(SecondsFormat::Millis, true),
-                            transfer_id
-                        ],
+                        params![format_utc(deadline), transfer_id],
                     )?;
                 }
                 transaction.commit()?;
@@ -1059,7 +1053,7 @@ impl LocalLinkService {
     /// explicit re-pairing state.
     fn expire_trusted_devices(&self) -> AppResult<usize> {
         self.database.with_local_link_connection(|connection| {
-            expire_trusted_devices_with_connection(connection, Utc::now())
+            expire_trusted_devices_with_connection(connection, UtcDateTime::now())
         })
     }
 
@@ -1075,7 +1069,7 @@ impl LocalLinkService {
     /// design, so an mDNS record alone must never make a trusted device appear
     /// online or refresh its last-seen display value.
     fn record_authenticated_device_presence(&self, device_id: &str) {
-        let observed_at_ms = Utc::now().timestamp_millis();
+        let observed_at_ms = now_millis();
         self.runtime
             .lock()
             .expect("Local Link runtime mutex poisoned")
@@ -1142,7 +1136,7 @@ impl LocalLinkService {
                 runtime.device_presence.clone(),
             )
         };
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = now_millis();
         for device in &mut devices {
             if device.trust_status == LocalLinkDeviceTrustStatus::Trusted {
                 if let Some(presence) = device_presence
@@ -1225,7 +1219,7 @@ impl LocalLinkService {
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(AppError::from)
         })?;
-        let current_time = Utc::now();
+        let current_time = UtcDateTime::now();
         for device in &mut devices {
             if device.trust_status == LocalLinkDeviceTrustStatus::Trusted
                 && trust_has_expired(
@@ -1250,7 +1244,7 @@ impl LocalLinkService {
                 runtime.device_presence.clone(),
             )
         };
-        let now_ms = current_time.timestamp_millis();
+        let now_ms = unix_millis(current_time);
         for device in &mut devices {
             if device.trust_status == LocalLinkDeviceTrustStatus::Trusted
                 && device_presence
@@ -1393,7 +1387,7 @@ impl LocalLinkService {
                         "This Local Link pairing session is no longer available.".to_owned(),
                     )
                 })?;
-            if session.expires_at_ms <= Utc::now().timestamp_millis() {
+            if session.expires_at_ms <= now_millis() {
                 return Err(AppError::InvalidInput(
                     "This Local Link pairing session expired. No trust record was created."
                         .to_owned(),
@@ -1703,8 +1697,7 @@ impl LocalLinkService {
                 // Preserve only a metadata-query deadline; never retain or
                 // replay the body from this state.
                 let deadline = timestamp_from_millis(
-                    Utc::now()
-                        .timestamp_millis()
+                    now_millis()
                         .saturating_add(STATUS_RECONCILIATION_BUDGET_MS),
                 );
                 connection.execute(
@@ -1749,7 +1742,7 @@ impl LocalLinkService {
     }
 
     pub fn list_transfers(&self, limit: u32) -> AppResult<Vec<LocalLinkTransfer>> {
-        self.expire_pending(Utc::now().timestamp_millis())?;
+        self.expire_pending(now_millis())?;
         let limit = i64::from(limit.clamp(1, MAX_TRANSFER_LIST_LIMIT));
         let transfers = self.database.with_local_link_connection(|connection| {
             prune_transfer_summaries(connection)?;
@@ -1778,7 +1771,7 @@ impl LocalLinkService {
     }
 
     pub fn clear_transfers(&self) -> AppResult<u64> {
-        self.expire_pending(Utc::now().timestamp_millis())?;
+        self.expire_pending(now_millis())?;
         self.database.with_local_link_connection(|connection| {
             let deleted = connection.execute(
                 "DELETE FROM local_link_transfers
@@ -1859,7 +1852,7 @@ impl LocalLinkService {
     /// the authenticated transport worker when one is still connected;
     /// identical later calls return the existing metadata-only transfer.
     pub fn mark_transfer_viewed(&self, transfer_id: &str) -> AppResult<LocalLinkTransfer> {
-        self.expire_pending(Utc::now().timestamp_millis())?;
+        self.expire_pending(now_millis())?;
         let mut runtime = self
             .runtime
             .lock()
@@ -1962,7 +1955,7 @@ impl LocalLinkService {
             });
         };
         if pending.offer.created_at_ms + i64::from(pending.offer.ttl_seconds) * 1_000
-            <= Utc::now().timestamp_millis()
+            <= now_millis()
         {
             runtime.pending_inbound.remove(transfer_id);
             return self.mark_expired_while_locked(transfer_id);
@@ -2466,7 +2459,7 @@ impl LocalLinkService {
         peer_public_key: &[u8],
         offer: TransferOffer,
     ) -> Result<String, LocalLinkTransferFailure> {
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = now_millis();
         offer.validate(now_ms)?;
         let mut runtime = self
             .runtime
@@ -2484,7 +2477,7 @@ impl LocalLinkService {
             .unwrap_or_else(|| {
                 self.database
                     .with_local_link_connection(|connection| {
-                        expire_trusted_devices_with_connection(connection, Utc::now())?;
+                        expire_trusted_devices_with_connection(connection, UtcDateTime::now())?;
                         ensure_link_enabled(&local_link_preferences_with_connection(connection)?)?;
                         trusted_device_id_for_key(connection, peer_public_key)
                     })
@@ -2520,8 +2513,8 @@ impl LocalLinkService {
             .created_at_ms
             .saturating_add(i64::from(offer.ttl_seconds) * 1_000);
         let expires_at = timestamp_from_millis(offer_deadline_ms);
-        let replay_expires_at = (Utc::now() + chrono::Duration::hours(REPLAY_RETENTION_HOURS))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let replay_expires_at =
+            format_utc(UtcDateTime::now() + SignedDuration::hours(REPLAY_RETENTION_HOURS));
         let database_result = self.database.with_local_link_connection(|connection| {
             prune_replay_tombstones(connection)?;
             let inserted = connection.execute(
@@ -2663,8 +2656,7 @@ impl LocalLinkService {
                 drop(statement);
                 let timestamp = now();
                 let deadline = timestamp_from_millis(
-                    Utc::now()
-                        .timestamp_millis()
+                    now_millis()
                         .saturating_add(STATUS_RECONCILIATION_BUDGET_MS),
                 );
                 let mut updates = Vec::with_capacity(active.len());
@@ -2828,7 +2820,7 @@ impl LocalLinkService {
             device_id: local_device_id,
             display_name: local_display_name,
             public_key_fingerprint: identity.fingerprint().to_owned(),
-            expires_at_ms: Utc::now().timestamp_millis() + TRANSFER_TTL_SECONDS * 1_000,
+            expires_at_ms: now_millis() + TRANSFER_TTL_SECONDS * 1_000,
         };
         channel.send_message(&WireMessage::PairingProposal(proposal))?;
         let (device, receiver) = self.register_pairing_session(
@@ -2980,7 +2972,7 @@ impl LocalLinkService {
             ));
         }
         self.expire_trusted_devices()?;
-        let expires_at_ms = Utc::now().timestamp_millis() + TRANSFER_TTL_SECONDS * 1_000;
+        let expires_at_ms = now_millis() + TRANSFER_TTL_SECONDS * 1_000;
         let peer_fingerprint = fingerprint(peer_public_key);
         if !self
             .runtime
@@ -3097,11 +3089,7 @@ impl LocalLinkService {
                 session.expires_at_ms,
             )
         };
-        let wait = Duration::from_millis(
-            deadline
-                .saturating_sub(Utc::now().timestamp_millis())
-                .max(0) as u64,
-        );
+        let wait = Duration::from_millis(deadline.saturating_sub(now_millis()).max(0) as u64);
         match receiver.recv_timeout(wait) {
             Ok(PairingSignal::Confirm) => {}
             Ok(PairingSignal::Cancel) | Err(_) => {
@@ -3398,7 +3386,7 @@ impl LocalLinkService {
             }
             let wait = Duration::from_millis(
                 deadline_ms
-                    .saturating_sub(Utc::now().timestamp_millis())
+                    .saturating_sub(now_millis())
                     .min(TRANSFER_POLL_INTERVAL.as_millis() as i64)
                     .max(0) as u64,
             );
@@ -3410,14 +3398,14 @@ impl LocalLinkService {
                 }
                 Ok(InboundTransferSignal::Terminal(receipt)) => break receipt,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if Utc::now().timestamp_millis() < deadline_ms {
+                    if now_millis() < deadline_ms {
                         continue;
                     }
-                    self.expire_pending(Utc::now().timestamp_millis())?;
+                    self.expire_pending(now_millis())?;
                     break TerminalReceipt::completed(ReceiptOutcome::Expired);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    self.expire_pending(Utc::now().timestamp_millis())?;
+                    self.expire_pending(now_millis())?;
                     break TerminalReceipt::completed(ReceiptOutcome::Expired);
                 }
             }
@@ -3996,11 +3984,8 @@ impl LocalLinkService {
     }
 
     fn mark_outgoing_reconciling(&self, transfer_id: &str) -> AppResult<()> {
-        let deadline = timestamp_from_millis(
-            Utc::now()
-                .timestamp_millis()
-                .saturating_add(STATUS_RECONCILIATION_BUDGET_MS),
-        );
+        let deadline =
+            timestamp_from_millis(now_millis().saturating_add(STATUS_RECONCILIATION_BUDGET_MS));
         self.database
             .mark_local_link_transfer_reconciling(transfer_id, &deadline)
             .map(|_| ())
@@ -4062,7 +4047,7 @@ impl LocalLinkService {
                         service.finish_reconciliation_worker(&worker_transfer_id, generation);
                         return;
                     };
-                    if Utc::now().timestamp_millis() >= deadline_ms {
+                    if now_millis() >= deadline_ms {
                         let _ = service.mark_reconciliation_outcome_unknown(&worker_transfer_id);
                         service.finish_reconciliation_worker(&worker_transfer_id, generation);
                         return;
@@ -4084,7 +4069,7 @@ impl LocalLinkService {
                     endpoints.truncate(MAX_RECONCILIATION_ENDPOINTS);
                     for endpoint in endpoints {
                         if !service.reconciliation_generation_is_active(generation)
-                            || Utc::now().timestamp_millis() >= deadline_ms
+                            || now_millis() >= deadline_ms
                         {
                             break;
                         }
@@ -4116,8 +4101,8 @@ impl LocalLinkService {
                     if service.reconciliation_generation_is_active(generation) {
                         let remaining_ms = service
                             .reconciliation_deadline_ms(&worker_transfer_id)
-                            .unwrap_or_else(|| Utc::now().timestamp_millis())
-                            .saturating_sub(Utc::now().timestamp_millis());
+                            .unwrap_or_else(now_millis)
+                            .saturating_sub(now_millis());
                         if remaining_ms > 0 {
                             thread::sleep(Duration::from_millis(remaining_ms as u64));
                         }
@@ -4177,8 +4162,8 @@ impl LocalLinkService {
             .ok()
             .flatten()
             .flatten()
-            .and_then(|deadline| DateTime::parse_from_rfc3339(&deadline).ok())
-            .map(|deadline| deadline.timestamp_millis())
+            .and_then(|deadline| parse_utc(&deadline))
+            .map(unix_millis)
     }
 
     fn outgoing_is_reconciling(&self, transfer_id: &str) -> bool {
@@ -4218,11 +4203,8 @@ impl LocalLinkService {
         let identity = self
             .ensure_identity()
             .map_err(|_| LocalLinkTransferFailure::AuthFailed)?;
-        let query_deadline_ms =
-            reconciliation_deadline_ms.min(Utc::now().timestamp_millis().saturating_add(1_500));
-        let remaining_ms = query_deadline_ms
-            .saturating_sub(Utc::now().timestamp_millis())
-            .max(1);
+        let query_deadline_ms = reconciliation_deadline_ms.min(now_millis().saturating_add(1_500));
+        let remaining_ms = query_deadline_ms.saturating_sub(now_millis()).max(1);
         let connect_timeout = Duration::from_millis(
             u64::try_from(remaining_ms)
                 .unwrap_or(1)
@@ -4241,9 +4223,7 @@ impl LocalLinkService {
             .and_then(|_| stream.set_read_timeout(Some(io_timeout)))
             .and_then(|_| stream.set_write_timeout(Some(io_timeout)))
             .map_err(|_| LocalLinkTransferFailure::TransportUnavailable)?;
-        let socket_remaining_ms = query_deadline_ms
-            .saturating_sub(Utc::now().timestamp_millis())
-            .max(1);
+        let socket_remaining_ms = query_deadline_ms.saturating_sub(now_millis()).max(1);
         let _deadline_guard = SocketDeadlineGuard::start(
             &stream,
             Duration::from_millis(u64::try_from(socket_remaining_ms).unwrap_or(1)),
@@ -4272,7 +4252,7 @@ impl LocalLinkService {
         channel
             .set_poll_timeout(TRANSFER_POLL_INTERVAL)
             .map_err(|_| LocalLinkTransferFailure::TransportUnavailable)?;
-        while Utc::now().timestamp_millis() < query_deadline_ms {
+        while now_millis() < query_deadline_ms {
             match channel
                 .poll_message()
                 .map_err(|_| LocalLinkTransferFailure::TransportUnavailable)?
@@ -4646,7 +4626,7 @@ fn deadline_reaper_loop(
             state.generation
         };
 
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = now_millis();
         let _ = expire_pending_runtime(&database, &runtime, &receipts, now_ms);
         let next_deadline = runtime
             .lock()
@@ -4901,10 +4881,9 @@ fn trusted_device_id_for_key(
 
 fn expire_trusted_devices_with_connection(
     connection: &rusqlite::Connection,
-    current_time: DateTime<Utc>,
+    current_time: UtcDateTime,
 ) -> AppResult<usize> {
-    let cutoff = (current_time - chrono::Duration::days(TRUST_DURATION_DAYS))
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let cutoff = format_utc(current_time - SignedDuration::days(TRUST_DURATION_DAYS));
     let expired = connection.execute(
         "UPDATE local_link_devices
          SET trust_status = 'needsRePairing', peer_public_key = X'',
@@ -4924,15 +4903,11 @@ fn expire_trusted_devices_with_connection(
 fn trust_expiry_from_timestamp(
     trusted_at: &str,
     trust_duration: LocalLinkTrustDuration,
-) -> Option<DateTime<Utc>> {
+) -> Option<UtcDateTime> {
     if trust_duration != LocalLinkTrustDuration::ThirtyDays {
         return None;
     }
-    DateTime::parse_from_rfc3339(trusted_at)
-        .ok()
-        .map(|timestamp| {
-            timestamp.with_timezone(&Utc) + chrono::Duration::days(TRUST_DURATION_DAYS)
-        })
+    parse_utc(trusted_at)?.checked_add(SignedDuration::days(TRUST_DURATION_DAYS))
 }
 
 fn trust_expires_at(
@@ -4941,13 +4916,13 @@ fn trust_expires_at(
 ) -> Option<String> {
     trusted_at
         .and_then(|trusted_at| trust_expiry_from_timestamp(trusted_at, trust_duration))
-        .map(|timestamp| timestamp.to_rfc3339_opts(SecondsFormat::Millis, true))
+        .map(format_utc)
 }
 
 fn trust_has_expired(
     trusted_at: Option<&str>,
     trust_duration: LocalLinkTrustDuration,
-    current_time: DateTime<Utc>,
+    current_time: UtcDateTime,
 ) -> bool {
     if trust_duration != LocalLinkTrustDuration::ThirtyDays {
         return false;
@@ -4983,7 +4958,7 @@ fn map_local_link_device(row: &Row<'_>) -> rusqlite::Result<LocalLinkDevice> {
     let re_pairing_reason = match trust_status {
         LocalLinkDeviceTrustStatus::NeedsRePairing
             if trusted_at.as_deref().is_some_and(|trusted_at| {
-                trust_has_expired(Some(trusted_at), trust_duration, Utc::now())
+                trust_has_expired(Some(trusted_at), trust_duration, UtcDateTime::now())
             }) =>
         {
             Some(LocalLinkDeviceRePairingReason::TrustExpired)
@@ -5235,8 +5210,7 @@ fn validate_text_payload(content: &str) -> AppResult<()> {
 }
 
 fn prune_transfer_summaries(connection: &rusqlite::Connection) -> AppResult<()> {
-    let cutoff = (Utc::now() - chrono::Duration::hours(TRANSFER_RETENTION_HOURS))
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
+    let cutoff = format_utc(UtcDateTime::now() - SignedDuration::hours(TRANSFER_RETENTION_HOURS));
     connection.execute(
         "DELETE FROM local_link_transfers
          WHERE updated_at < ?1
@@ -5248,11 +5222,8 @@ fn prune_transfer_summaries(connection: &rusqlite::Connection) -> AppResult<()> 
            )",
         [cutoff],
     )?;
-    let evidence_cutoff = timestamp_from_millis(
-        Utc::now()
-            .timestamp_millis()
-            .saturating_sub(TERMINAL_EVIDENCE_GRACE_MS),
-    );
+    let evidence_cutoff =
+        timestamp_from_millis(now_millis().saturating_sub(TERMINAL_EVIDENCE_GRACE_MS));
     connection.execute(
         "DELETE FROM local_link_transfers
          WHERE status IN ('copied', 'saved', 'rejected', 'cancelled', 'expired', 'failed')
@@ -5291,13 +5262,11 @@ fn failure_for_export_error(error: &AppError) -> LocalLinkTransferFailure {
 }
 
 fn now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    format_utc(UtcDateTime::now())
 }
 
 fn timestamp_from_millis(timestamp_ms: i64) -> String {
-    chrono::DateTime::<Utc>::from_timestamp_millis(timestamp_ms)
-        .unwrap_or_else(Utc::now)
-        .to_rfc3339_opts(SecondsFormat::Millis, true)
+    format_utc(from_millis(timestamp_ms).unwrap_or_else(UtcDateTime::now))
 }
 
 fn derive_readiness_snapshot(
@@ -5458,9 +5427,9 @@ fn diagnostic_peer_ref(export_salt: &str, device_id: &str) -> String {
 }
 
 fn diagnostic_duration_ms(created_at: &str, updated_at: &str) -> Option<u64> {
-    let created_at = DateTime::parse_from_rfc3339(created_at).ok()?;
-    let updated_at = DateTime::parse_from_rfc3339(updated_at).ok()?;
-    u64::try_from((updated_at - created_at).num_milliseconds()).ok()
+    let created_at = parse_utc(created_at)?;
+    let updated_at = parse_utc(updated_at)?;
+    u64::try_from((updated_at - created_at).whole_milliseconds()).ok()
 }
 
 fn diagnostic_os_family() -> LocalLinkDiagnosticOsFamily {
@@ -5485,6 +5454,35 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn offset_trust_expires_at_the_inclusive_utc_boundary() {
+        let trust = LocalLinkTrustDuration::ThirtyDays;
+        let start = Some("2024-03-01T00:59:59.200+01:00");
+        let end = "2024-03-30T23:59:59.200Z";
+        assert_eq!(trust_expires_at(start, trust).as_deref(), Some(end));
+        let deadline = parse_utc(end).unwrap();
+        assert!(!trust_has_expired(
+            start,
+            trust,
+            deadline - SignedDuration::milliseconds(1)
+        ));
+        assert!(trust_has_expired(start, trust, deadline));
+        assert!(trust_has_expired(Some("invalid"), trust, deadline));
+        assert!(trust_has_expired(
+            Some("9999-12-31T00:00:00Z"),
+            trust,
+            deadline
+        ));
+        assert_eq!(
+            diagnostic_duration_ms("2026-01-01T01:00:00.001+01:00", "2026-01-01T00:00:00.041Z"),
+            Some(40)
+        );
+        assert_eq!(
+            diagnostic_duration_ms("2026-01-01T00:01:00Z", "2026-01-01T00:00:00Z"),
+            None
+        );
+    }
 
     fn database() -> Arc<Database> {
         Arc::new(Database::open(std::path::Path::new(":memory:")).unwrap())
@@ -5776,8 +5774,8 @@ mod tests {
     #[test]
     fn readiness_projects_expired_trust_without_writing_the_database() {
         let service = service(database());
-        let trusted_at = (Utc::now() - chrono::Duration::days(TRUST_DURATION_DAYS + 1))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let trusted_at =
+            format_utc(UtcDateTime::now() - SignedDuration::days(TRUST_DURATION_DAYS + 1));
         trusted_peer_at(&service, "expired-peer", &trusted_at);
         service.start_transport_for_test(0).unwrap();
         service
@@ -6414,8 +6412,7 @@ mod tests {
             .device_presence
             .get_mut("online-peer")
             .unwrap()
-            .observed_at_ms =
-            Utc::now().timestamp_millis() - RUNTIME_PRESENCE_TTL_SECONDS * 1_000 - 1;
+            .observed_at_ms = now_millis() - RUNTIME_PRESENCE_TTL_SECONDS * 1_000 - 1;
         let offline = service
             .list_devices()
             .unwrap()
@@ -6511,10 +6508,11 @@ mod tests {
         let database = database();
         let service = service(Arc::clone(&database));
         enable_without_keychain(&service);
-        let trusted_at = (Utc::now()
-            - chrono::Duration::days(TRUST_DURATION_DAYS)
-            - chrono::Duration::seconds(1))
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let trusted_at = format_utc(
+            UtcDateTime::now()
+                - SignedDuration::days(TRUST_DURATION_DAYS)
+                - SignedDuration::seconds(1),
+        );
         trusted_peer_at(&service, "expired-peer", &trusted_at);
 
         let device = service
@@ -6572,8 +6570,8 @@ mod tests {
         let database = database();
         let service = service(Arc::clone(&database));
         enable_without_keychain(&service);
-        let trusted_at = (Utc::now() - chrono::Duration::days(TRUST_DURATION_DAYS + 1))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let trusted_at =
+            format_utc(UtcDateTime::now() - SignedDuration::days(TRUST_DURATION_DAYS + 1));
         let peer = trusted_peer_at(&service, "always-peer", &trusted_at);
         database
             .with_local_link_connection(|connection| {
@@ -6654,9 +6652,7 @@ mod tests {
                 connection.execute(
                     "UPDATE local_link_transfers SET updated_at = ?1",
                     [timestamp_from_millis(
-                        Utc::now()
-                            .timestamp_millis()
-                            .saturating_sub(TERMINAL_EVIDENCE_GRACE_MS + 1),
+                        now_millis().saturating_sub(TERMINAL_EVIDENCE_GRACE_MS + 1),
                     )],
                 )?;
                 Ok(())
@@ -6690,7 +6686,7 @@ mod tests {
         database
             .mark_local_link_transfer_reconciling(
                 &reconciling.id,
-                &timestamp_from_millis(Utc::now().timestamp_millis() + 10_000),
+                &timestamp_from_millis(now_millis() + 10_000),
             )
             .unwrap();
         let prepared = pending_transfer(&service, &peer, "prepared prune sentinel");
@@ -6842,9 +6838,7 @@ mod tests {
         assert!(service.reveal_transfer(&pending.id, |_| Ok(())).is_err());
 
         let expired = pending_transfer(&service, &peer, "expired reveal");
-        service
-            .expire_pending(Utc::now().timestamp_millis() + 61_000)
-            .unwrap();
+        service.expire_pending(now_millis() + 61_000).unwrap();
         assert!(service.reveal_transfer(&expired.id, |_| Ok(())).is_err());
 
         let revoked = pending_transfer(&service, &peer, "revoked reveal");
@@ -7299,7 +7293,7 @@ mod tests {
                 endpoint,
                 "stalled-peer",
                 "stalled-transfer",
-                Utc::now().timestamp_millis() + 150,
+                now_millis() + 150,
             )
             .is_err());
         assert!(started.elapsed() < Duration::from_millis(650));
@@ -7314,7 +7308,7 @@ mod tests {
         let transfer = service
             .persist_outgoing_connecting("paused-reconciliation-peer", 1)
             .unwrap();
-        let original_deadline_ms = Utc::now().timestamp_millis() + 10_000;
+        let original_deadline_ms = now_millis() + 10_000;
         service
             .database
             .mark_local_link_transfer_reconciling(
@@ -7322,8 +7316,7 @@ mod tests {
                 &timestamp_from_millis(original_deadline_ms),
             )
             .unwrap();
-        service.runtime.lock().unwrap().reconciliation_paused_at_ms =
-            Some(Utc::now().timestamp_millis() - 5_000);
+        service.runtime.lock().unwrap().reconciliation_paused_at_ms = Some(now_millis() - 5_000);
 
         service.resume_reconciliation_deadlines().unwrap();
 
@@ -7374,7 +7367,7 @@ mod tests {
                     receiver_endpoint,
                     &receiver_device.device_id,
                     &outgoing.id,
-                    Utc::now().timestamp_millis() + STATUS_RECONCILIATION_BUDGET_MS,
+                    now_millis() + STATUS_RECONCILIATION_BUDGET_MS,
                 )
                 .unwrap(),
             StatusResponseState::Pending
@@ -7385,7 +7378,7 @@ mod tests {
                     receiver_endpoint,
                     &receiver_device.device_id,
                     &uuid::Uuid::new_v4().to_string(),
-                    Utc::now().timestamp_millis() + STATUS_RECONCILIATION_BUDGET_MS,
+                    now_millis() + STATUS_RECONCILIATION_BUDGET_MS,
                 )
                 .unwrap(),
             StatusResponseState::Unknown

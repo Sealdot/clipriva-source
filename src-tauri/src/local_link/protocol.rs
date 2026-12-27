@@ -7,10 +7,10 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::clock::now_millis;
 use crate::error::{AppError, AppResult};
 use crate::models::LocalLinkTransferFailure;
 
@@ -245,7 +245,7 @@ impl TransferOffer {
             session_id,
             transfer_id,
             nonce: uuid::Uuid::new_v4().to_string(),
-            created_at_ms: Utc::now().timestamp_millis(),
+            created_at_ms: now_millis(),
             ttl_seconds: TRANSFER_TTL_SECONDS as u16,
             content_type: "text/plain; charset=utf-8".to_owned(),
             byte_size: u32::try_from(content.len()).unwrap_or(u32::MAX),
@@ -396,7 +396,7 @@ impl<S: Read + Write> SecureChannel<S> {
     }
 
     pub(crate) fn send_message(&mut self, message: &WireMessage) -> AppResult<()> {
-        message.validate(Utc::now().timestamp_millis())?;
+        message.validate(now_millis())?;
         let serialized = serde_json::to_vec(message)?;
         self.send_frame(FRAME_JSON, &serialized)
     }
@@ -409,7 +409,7 @@ impl<S: Read + Write> SecureChannel<S> {
             ));
         }
         let message: WireMessage = serde_json::from_slice(&payload)?;
-        message.validate(Utc::now().timestamp_millis())?;
+        message.validate(now_millis())?;
         Ok(message)
     }
 
@@ -477,7 +477,7 @@ impl<S: Read + Write> SecureChannel<S> {
             let (kind, frame) = self.receive_frame()?;
             if kind == FRAME_JSON {
                 let message: WireMessage = serde_json::from_slice(&frame)?;
-                message.validate(Utc::now().timestamp_millis())?;
+                message.validate(now_millis())?;
                 return match message {
                     WireMessage::Cancel {
                         transfer_id: cancelled_id,
@@ -837,7 +837,7 @@ mod tests {
             uuid::Uuid::new_v4().to_string(),
             content,
         );
-        assert_eq!(offer.validate(Utc::now().timestamp_millis()), Ok(()));
+        assert_eq!(offer.validate(now_millis()), Ok(()));
         assert_eq!(offer.verify_payload(content), Ok(()));
         assert_eq!(
             offer.verify_payload(b"HELLO"),
@@ -845,13 +845,13 @@ mod tests {
         );
         offer.version += 1;
         assert_eq!(
-            offer.validate(Utc::now().timestamp_millis()),
+            offer.validate(now_millis()),
             Err(LocalLinkTransferFailure::VersionMismatch)
         );
         offer.version = PROTOCOL_VERSION;
         offer.created_at_ms -= 61_000;
         assert_eq!(
-            offer.validate(Utc::now().timestamp_millis()),
+            offer.validate(now_millis()),
             Err(LocalLinkTransferFailure::PayloadUnavailable)
         );
     }
@@ -874,9 +874,7 @@ mod tests {
                 failure: Some(LocalLinkTransferFailure::DeviceUnavailable),
             },
         };
-        assert!(invalid_receipt
-            .validate(Utc::now().timestamp_millis())
-            .is_err());
+        assert!(invalid_receipt.validate(now_millis()).is_err());
 
         let missing_reason = WireMessage::StatusResponse {
             transfer_id,
@@ -885,19 +883,17 @@ mod tests {
                 failure: None,
             }),
         };
-        assert!(missing_reason
-            .validate(Utc::now().timestamp_millis())
-            .is_err());
+        assert!(missing_reason.validate(now_millis()).is_err());
 
         assert!(WireMessage::Viewed {
             transfer_id: uuid::Uuid::new_v4().to_string(),
         }
-        .validate(Utc::now().timestamp_millis())
+        .validate(now_millis())
         .is_ok());
         assert!(WireMessage::Viewed {
             transfer_id: "not-a-transfer-id".to_owned(),
         }
-        .validate(Utc::now().timestamp_millis())
+        .validate(now_millis())
         .is_err());
     }
 
@@ -915,7 +911,7 @@ mod tests {
                 transfer_id: transfer_id.clone(),
                 status,
             };
-            message.validate(Utc::now().timestamp_millis()).unwrap();
+            message.validate(now_millis()).unwrap();
             let encoded = serde_json::to_string(&message).unwrap();
             let decoded: WireMessage = serde_json::from_str(&encoded).unwrap();
             assert_eq!(decoded, message);
@@ -954,7 +950,7 @@ mod tests {
                 transfer_id: "not-a-transfer-id".to_owned(),
                 status,
             }
-            .validate(Utc::now().timestamp_millis())
+            .validate(now_millis())
             .is_err());
         }
     }
@@ -1046,9 +1042,7 @@ mod tests {
                 failure: Some(LocalLinkTransferFailure::DeviceUnavailable),
             }),
         };
-        assert!(invalid_terminal
-            .validate(Utc::now().timestamp_millis())
-            .is_err());
+        assert!(invalid_terminal.validate(now_millis()).is_err());
 
         let old_hello = WireMessage::SessionHello {
             version: PROTOCOL_VERSION - 1,
@@ -1056,12 +1050,12 @@ mod tests {
             device_id: "old-peer".to_owned(),
             display_name: "Old Peer".to_owned(),
         };
-        assert!(old_hello.validate(Utc::now().timestamp_millis()).is_err());
+        assert!(old_hello.validate(now_millis()).is_err());
     }
 
     #[test]
     fn pairing_messages_are_bounded_and_transcript_scoped() {
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = now_millis();
         let mut proposal = PairingProposal {
             version: PROTOCOL_VERSION,
             pairing_id: uuid::Uuid::new_v4().to_string(),
@@ -1160,7 +1154,7 @@ mod tests {
                     device_id: "bob-static-id".to_owned(),
                     display_name: "Bob Mac".to_owned(),
                     public_key_fingerprint: fingerprint(bob.public_key()),
-                    expires_at_ms: Utc::now().timestamp_millis() + 59_000,
+                    expires_at_ms: now_millis() + 59_000,
                 }))
                 .unwrap();
             let WireMessage::PairingConfirm(confirm) = channel.receive_message().unwrap() else {
@@ -1300,7 +1294,7 @@ mod tests {
                 device_id: "alice-static-id".to_owned(),
                 display_name: "Alice Mac".to_owned(),
                 public_key_fingerprint: fingerprint(alice.public_key()),
-                expires_at_ms: Utc::now().timestamp_millis() + 59_000,
+                expires_at_ms: now_millis() + 59_000,
             }))
             .unwrap();
         let WireMessage::SessionHello { device_id, .. } = channel.receive_message().unwrap() else {

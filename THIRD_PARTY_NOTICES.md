@@ -32,7 +32,7 @@ Development-only direct dependencies are listed in [the dependency inventory](do
 
 ## Rust direct dependencies
 
-- `chrono`, `serde`, `serde_json`, `sha2`, `tauri`, `tauri-build`, Tauri plugins, `thiserror`, and
+- `time`, `serde`, `serde_json`, `sha2`, `tauri`, `tauri-build`, Tauri plugins, `thiserror`, and
   `uuid` — MIT OR Apache-2.0
 - `mdns-sd`, `snow`, `zeroize`, and macOS-only `security-framework` — MIT OR Apache-2.0
 - `subtle` and `x25519-dalek` — BSD-3-Clause

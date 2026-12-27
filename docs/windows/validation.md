@@ -17,6 +17,12 @@ that exact commit. Re-run [the build and release checklist](build.md) after merg
 | C06 | Temporary SQLite on disk and React | Chinese/space path, reopening, recycle, restore, clear, permanent deletion and both search paths |
 | C07 | Rust fake and React | Registration failure is nonfatal, settings offer rebinding, old binding preserved on failure, Quick Paste remains available |
 
+The search regression suite controls IPC completion order. It covers reopening with the
+same or a cleared query, typing, clearing, history changes, pagination and late errors.
+Row, icon and keyboard actions are unavailable until the current request succeeds.
+Recovery, composition and Escape use synthetic events. The package tests simulate
+HTTP 503 and timeouts, recovery, permanent failures and corrupted notices or cache entries.
+
 The native smoke test uses real Tauri, WebView2 and SQLite with isolated storage.
 It cannot verify the shell tray, actual OS clipboard, process attribution, key conflicts,
 IME interaction, long-running idle behavior, OS network policy or focus changes in a real
@@ -28,8 +34,8 @@ a pass. No real user clipboard or library is a test fixture.
 The first native build failure was a missing MSVC linker. After providing the x64 C++ tools,
 CRT libraries and SDK, the baseline exposed 11 Unix-only automation errors. Windows now
 excludes the service and CLI. Both lockfiles were kept. The original Tauri build rejected
-different API and clipboard plugin minor versions. The root JS API now shares the existing
-2.12.3 resolution and the non-Windows Rust clipboard plugin is aligned at 2.4.2.
+different API and clipboard plugin minor versions. The JS API now uses 2.13.0 with
+Tauri 2.13.1 and the non-Windows Rust clipboard plugin is aligned at 2.4.2.
 There is no version-check override in the build.
 
 The original Rust lock had nine vulnerability entries with cargo-audit 0.22.2 and RustSec
@@ -40,12 +46,21 @@ serialization, URL handling and non-Windows Local Link dependencies. No SQL sche
 wire format or application secrets changed. Re-test Mac clipboard operations, migrations
 and Local Link separately. No Windows result establishes Mac compatibility.
 
-The refreshed lock reported zero vulnerability entries and three warnings at that snapshot.
-The chrono 0.4.46 maintenance warning RUSTSEC-2026-0543 affects both targets. UTC timestamps
-and expiry depend on it. Evaluate a maintained replacement with retention and migration tests.
-The original review script treats new maintenance advisories as blocking until separately
-reviewed. proc-macro-error and glib warnings are outside the Windows and ARM64 Mac graphs.
-Do not claim a clean security gate from the vulnerability count alone. Review again at release.
+The first candidate still failed the repository's advisory review for RUSTSEC-2026-0543.
+Removing the direct chrono dependency alone left an optional chrono entry in Cargo.lock
+through tauri-utils and serde_with. Tauri 2.13.1 and tauri-build 2.8.1 select tauri-utils
+2.11.1, which requests only serde_with macros without its default features. The lockfile
+no longer contains chrono. The minimum Rust version rises to 1.92. The lock uses
+cargo-platform 0.3.3 to stay within this floor. The validation toolchain stays at 1.97.1.
+
+The existing time 0.3.54 crate now handles UTC parsing and arithmetic. Stored timestamps
+remain RFC 3339 with three fractional digits and Z. Tests cover offsets, leap-day and
+year boundaries, epoch milliseconds, retention recalculation on existing SQLite rows
+and the separate recycle window. Diagnostic dates remain UTC. The Mac test suite adds
+Local Link trust expiry and duration checks. Run those tests on macOS.
+
+At the same RustSec snapshot the revised lock reports zero vulnerabilities and zero
+warnings without changing the review script or adding exceptions. Recheck at release.
 
 [License metadata](../audit/sbom-license-review.md) includes build dependencies. The ZIP
 also carries deduplicated license texts. For missing crate-level files the packager uses the

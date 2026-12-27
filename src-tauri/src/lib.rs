@@ -10,6 +10,7 @@ pub mod automation;
 mod clipboard;
 #[cfg(not(windows))]
 mod clipboard_stack;
+mod clock;
 #[cfg(not(windows))]
 mod commands;
 pub mod context;

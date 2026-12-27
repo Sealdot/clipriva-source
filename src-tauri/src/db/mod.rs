@@ -4,13 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use chrono::{SecondsFormat, Utc};
 use rusqlite::{
     params, params_from_iter,
     types::{Type, Value},
     Connection, OptionalExtension, Row, TransactionBehavior,
 };
 use sha2::{Digest, Sha256};
+use time::{SignedDuration, UtcDateTime};
 use uuid::Uuid;
 
 use crate::actions::{
@@ -27,6 +27,7 @@ use crate::clipboard::policy::{
     SensitiveContentPolicy,
 };
 use crate::clipboard::{classify_text, max_bytes_for_kind, normalize_text_for_storage};
+use crate::clock::{format_utc, parse_utc};
 use crate::context::semantic::{
     LocalLexicalFallbackAdapter, SemanticSearchAdapter, SemanticSearchDocument,
     SemanticSearchQuery, SEMANTIC_SEARCH_SCHEMA_VERSION,
@@ -1187,9 +1188,9 @@ impl Database {
         occurred_at: &str,
     ) -> AppResult<()> {
         Self::purge_expired_capture_status_events_with_connection(connection)?;
-        let expires_at = (Utc::now()
-            + chrono::Duration::days(RECENT_UNCAPTURED_EVENT_RETENTION_DAYS))
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let expires_at = format_utc(
+            UtcDateTime::now() + SignedDuration::days(RECENT_UNCAPTURED_EVENT_RETENTION_DAYS),
+        );
         connection.execute(
             "INSERT INTO uncaptured_clipboard_events
              (id, reason_type, source_app, occurred_at, expires_at)
@@ -1598,9 +1599,9 @@ impl Database {
     }
 
     fn purge_local_diagnostic_events_with_connection(connection: &Connection) -> AppResult<()> {
-        let retention_cutoff = (Utc::now()
-            - chrono::Duration::days(LOCAL_DIAGNOSTIC_RETENTION_DAYS))
-        .format("%Y-%m-%d")
+        let retention_cutoff = (UtcDateTime::now()
+            - SignedDuration::days(LOCAL_DIAGNOSTIC_RETENTION_DAYS))
+        .date()
         .to_string();
         connection.execute(
             "DELETE FROM local_diagnostic_events WHERE occurred_day < ?1",
@@ -3970,7 +3971,7 @@ fn is_valid_local_diagnostic_event(event: &LocalDiagnosticEventInput) -> bool {
 }
 
 fn local_diagnostic_day() -> String {
-    Utc::now().format("%Y-%m-%d").to_string()
+    UtcDateTime::now().date().to_string()
 }
 
 fn local_diagnostics_summary_from_events(
@@ -4335,9 +4336,9 @@ fn append_clipboard_list_filters(
 
     let time_delta = match filters.time_filter {
         ClipboardTimeFilter::All => None,
-        ClipboardTimeFilter::Past24Hours => Some(chrono::Duration::hours(24)),
-        ClipboardTimeFilter::Past7Days => Some(chrono::Duration::days(7)),
-        ClipboardTimeFilter::Past30Days => Some(chrono::Duration::days(30)),
+        ClipboardTimeFilter::Past24Hours => Some(SignedDuration::hours(24)),
+        ClipboardTimeFilter::Past7Days => Some(SignedDuration::days(7)),
+        ClipboardTimeFilter::Past30Days => Some(SignedDuration::days(30)),
     };
     if let Some(time_delta) = time_delta {
         sql.push_str(
@@ -4348,9 +4349,7 @@ fn append_clipboard_list_filters(
                   items.created_at
               ) >= ?",
         );
-        values.push(Value::Text(
-            (Utc::now() - time_delta).to_rfc3339_opts(SecondsFormat::Millis, true),
-        ));
+        values.push(Value::Text(format_utc(UtcDateTime::now() - time_delta)));
     }
 
     if filters.recently_used_only {
@@ -4362,7 +4361,7 @@ fn append_clipboard_list_filters(
 }
 
 fn timestamp() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
+    format_utc(UtcDateTime::now())
 }
 
 fn is_textual_item_kind(kind: &str) -> bool {
@@ -4405,11 +4404,8 @@ fn content_kind_label(kind: &str) -> &'static str {
 }
 
 fn retention_until_for(captured_at: &str, retention_days: u32) -> String {
-    let captured_at = chrono::DateTime::parse_from_rfc3339(captured_at)
-        .map(|value| value.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
-    (captured_at + chrono::Duration::days(i64::from(retention_days)))
-        .to_rfc3339_opts(SecondsFormat::Millis, true)
+    let captured_at = parse_utc(captured_at).unwrap_or_else(UtcDateTime::now);
+    format_utc(captured_at.saturating_add(SignedDuration::days(i64::from(retention_days))))
 }
 
 fn recycle_bin_max_retention_days(preferences: &CapturePreferences) -> i64 {
@@ -4421,13 +4417,11 @@ fn recycle_bin_max_retention_days(preferences: &CapturePreferences) -> i64 {
 }
 
 fn recycle_expiry_for(_retention_until: &str, deleted_at: &str, maximum_days: i64) -> String {
-    let deleted_at = chrono::DateTime::parse_from_rfc3339(deleted_at)
-        .map(|value| value.with_timezone(&Utc))
-        .unwrap_or_else(|_| Utc::now());
+    let deleted_at = parse_utc(deleted_at).unwrap_or_else(UtcDateTime::now);
     // Recycle recovery is intentionally independent from active-history
     // retention. A manual delete must never become permanent immediately just
     // because the original history deadline is close or already elapsed.
-    (deleted_at + chrono::Duration::days(maximum_days)).to_rfc3339_opts(SecondsFormat::Millis, true)
+    format_utc(deleted_at.saturating_add(SignedDuration::days(maximum_days)))
 }
 
 fn cleanup_rule_conditions(
@@ -4775,6 +4769,7 @@ mod tests {
     use crate::clipboard::policy::{
         PasteBehavior, SensitiveContentPolicy, DEFAULT_QUICK_PASTE_SHORTCUT,
     };
+    use crate::clock::parse_utc;
     use crate::media::{BlobInput, BlobKind, BlobStore, ImageDimensions};
     use crate::models::{
         CaptureStatusReason, ClipboardCleanupRequest, ClipboardCleanupScope, ClipboardCollection,
@@ -4784,6 +4779,30 @@ mod tests {
         LocalDiagnosticEventInput, LocalDiagnosticEventType, LocalDiagnosticOutcome,
     };
     use rusqlite::{params, Connection};
+    use time::SignedDuration;
+
+    #[test]
+    fn history_and_recycle_deadlines_are_independent_utc_instants() {
+        let captured = "2024-03-01T07:59:59.012999+08:00";
+        assert_eq!(
+            super::retention_until_for(captured, 30),
+            "2024-03-30T23:59:59.012Z"
+        );
+        let deleted = "2024-12-31T23:00:00-03:00";
+        let expired = "2024-01-01T00:00:00.000Z";
+        assert_eq!(
+            super::recycle_expiry_for(expired, deleted, 7),
+            "2025-01-08T02:00:00.000Z"
+        );
+        assert_eq!(
+            super::recycle_expiry_for(expired, deleted, 1),
+            "2025-01-02T02:00:00.000Z"
+        );
+        assert_eq!(
+            super::retention_until_for("2024-02-28T21:00:00Z", 1),
+            "2024-02-29T21:00:00.000Z"
+        );
+    }
 
     #[test]
     fn represented_content_keeps_its_pre_upgrade_digest() {
@@ -5636,12 +5655,11 @@ mod tests {
 
         database.move_to_recycle_bin(&request).unwrap();
         let recycled = database.recycle_bin_items(20).unwrap().remove(0);
-        let deleted_at = chrono::DateTime::parse_from_rfc3339(&recycled.deleted_at).unwrap();
-        let expires_at =
-            chrono::DateTime::parse_from_rfc3339(&recycled.recycle_expires_at).unwrap();
-        let recovery_window = expires_at.signed_duration_since(deleted_at);
-        assert!(recovery_window >= chrono::Duration::hours(23));
-        assert!(recovery_window <= chrono::Duration::days(1));
+        let deleted_at = parse_utc(&recycled.deleted_at).unwrap();
+        let expires_at = parse_utc(&recycled.recycle_expires_at).unwrap();
+        let recovery_window = expires_at - deleted_at;
+        assert!(recovery_window >= SignedDuration::hours(23));
+        assert!(recovery_window <= SignedDuration::days(1));
     }
 
     #[test]
@@ -6042,6 +6060,33 @@ mod tests {
             .iter()
             .any(|event| event.reason_type == CaptureStatusReason::ContentTooLarge));
         assert_eq!(database.list("", false, 100, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn recalculating_legacy_offset_history_preserves_the_original_timestamp() {
+        let database = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let item = database
+            .capture_text("synthetic offset sample", None)
+            .unwrap()
+            .unwrap();
+        let connection = database.connection.lock().unwrap();
+        let original = "2024-03-01T02:15:12.123456+05:30";
+        connection
+            .execute(
+                "UPDATE clipboard_items SET created_at = ?1 WHERE id = ?2",
+                params![original, item.id],
+            )
+            .unwrap();
+        Database::recalculate_active_retention_with_connection(&connection, 30).unwrap();
+        let (created, expiry): (String, String) = connection
+            .query_row(
+                "SELECT created_at, retention_until FROM clipboard_items WHERE id = ?1",
+                [&item.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(created, original);
+        assert_eq!(expiry, "2024-03-30T20:45:12.123Z");
     }
 
     #[test]

@@ -2,9 +2,13 @@
 
 ## Windows text preview 1
 
-The locked review found 115 installed Windows pnpm components, 261 Windows MSVC Rust
-registry packages, 337 macOS ARM64 Rust registry packages and 528 all-platform Rust
-registry packages. None had missing, unsupported or restricted-without-alternative metadata.
+The locked review found 115 installed Windows pnpm components and 241 Windows MSVC Rust
+registry packages. The two macOS graphs contained 321 ARM64 and 322 Intel registry packages.
+The all-platform Rust graph contained 503 registry packages. No reviewed graph had missing,
+unsupported or restricted-without-alternative metadata. The downloaded archives matched
+all 503 registry checksums, including 78 new or updated entries relative to c0e8b04.
+The JS API 2.13.0 integrity matched the npm registry. The replacement time dependency
+already existed in the lock and offers MIT or Apache-2.0 licensing.
 The two all-target r-efi entries retain an unrestricted option. The Windows graph includes
 unmodified MPL-2.0 components. The ZIP provides their source locations, license texts and
 separate Microsoft loader attribution. See [the Windows record](../windows/validation.md).

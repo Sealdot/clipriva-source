@@ -11,7 +11,11 @@ All notable changes to ClipRiva are documented in this file. The format follows
 - Add an opt-in Windows 11 x64 text history workspace and tray, pause/resume, exclusion handling,
   key conflict recovery, Quick Paste clipboard restoration and recycle-bin controls.
 - Separate the Windows native command surface, webview permissions and local profile from macOS.
-- Align the Tauri API and clipboard plugin versions across both lockfiles.
+- Clear stale results and selection immediately on refresh, navigation or search changes.
+  Ignore out-of-order replies and keep failed searches inactive until a new search succeeds.
+- Use the existing time crate for UTC timestamps, expiry and Local Link. Align Tauri 2.13.1
+  with its JS API to remove the optional chrono lockfile edge. Rust 1.92 is the new minimum.
+- Retry temporary notice download failures with bounded backoff and mandatory SHA-256 checks.
 - Refresh the Rust lockfile for advisories, including the shared SQLite binding and
   non-Windows Local Link dependencies. The data schema and application version stay unchanged.
 - Add synthetic regression tests, private-desktop smoke checks and portable ZIP packaging.

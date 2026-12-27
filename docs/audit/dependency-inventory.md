@@ -1,7 +1,9 @@
 # Dependency and license inventory
 
-Windows preview 1 consolidates @tauri-apps/api on the existing 2.12.3 resolution. The Windows direct additions and targeted
-Rust lock refresh are documented in [the Windows review](../windows/validation.md).
+Windows preview 1 uses Tauri 2.13.1, tauri-build 2.8.1, JS API 2.13.0 and time 0.3.54.
+These changes remove chrono from the lockfile as well as the active graphs.
+The minimum Rust version is 1.92. Validation uses the existing pinned Rust 1.97.1.
+See [the Windows review](../windows/validation.md) for the lockfile changes.
 mdns-sd, snow, subtle, tokio, x25519-dalek, zeroize, the clipboard plugin and autostart
 are no longer direct Windows dependencies. Some libraries, including tokio, remain transitive.
 Windows has no changes to macOS-specific Objective-C or Keychain dependencies.
@@ -47,7 +49,7 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | Dependency | Version | Purpose | License | Direct | Risk |
 | --- | --- | --- | --- | --- | --- |
 | `@tanstack/react-query` | 5.101.4 | Frontend query/cache state | MIT | Yes | Low |
-| `@tauri-apps/api` | 2.12.3 | Typed frontend access to Tauri | Apache-2.0 OR MIT | Yes | Low |
+| `@tauri-apps/api` | 2.13.0 | Typed frontend access to Tauri | Apache-2.0 OR MIT | Yes | Low |
 | `@tauri-apps/plugin-clipboard-manager` | 2.4.2 | Clipboard plugin bindings | MIT OR Apache-2.0 | Yes | Low |
 | `lucide-react` | 1.55.0 | UI icons | ISC; Feather-derived icons retain MIT notices | Yes | Low |
 | `react` | 19.2.8 | UI runtime | MIT | Yes | Low |
@@ -71,7 +73,6 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | Dependency | Version | Purpose | License | Direct | Risk |
 | --- | --- | --- | --- | --- | --- |
 | `block2` | 0.6.2 | Own the copied Objective-C block used by the macOS Network.framework Local Link path monitor callback | MIT | Yes, macOS | Low; already present in the locked transitive graph, now explicit because production code uses its API directly |
-| `chrono` | 0.4.46 | Time handling | MIT OR Apache-2.0 | Yes | Unmaintained, track replacement |
 | `mdns-sd` | 0.21.5 | Native allow-listed Bonjour/mDNS discovery for explicitly enabled Local Link | Apache-2.0 OR MIT | Yes | Medium; network-boundary code, default-off Preview/Alpha and real-Mac gate required |
 | `objc2` | 0.6.4 | macOS Objective-C bindings | MIT | Yes, macOS | Low |
 | `objc2-app-kit` | 0.3.2 | macOS AppKit bindings | MIT | Yes, macOS | Low |
@@ -83,12 +84,13 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | `sha2` | 0.11.0 | Content hashing | MIT OR Apache-2.0 | Yes | Low |
 | `snow` | 0.10.3 | Noise XX handshake and encrypted framing for explicitly paired Local Link peers | Apache-2.0 OR MIT | Yes | Medium; security-critical protocol code, loopback is not real-Mac evidence |
 | `subtle` | 2.6.1 | Constant-time comparison for identity/fingerprint validation | BSD-3-Clause | Yes | Medium; security-sensitive comparison primitive |
-| `tauri` | 2.12.1 | Desktop runtime | MIT OR Apache-2.0 | Yes | Low |
-| `tauri-build` | 2.7.1 | Tauri build integration | MIT OR Apache-2.0 | Yes, build | Low |
+| `tauri` | 2.13.1 | Desktop runtime | MIT OR Apache-2.0 | Yes | Low |
+| `tauri-build` | 2.8.1 | Tauri build integration | MIT OR Apache-2.0 | Yes, build | Low |
 | `tauri-plugin-autostart` | 2.5.1 | Optional launch-at-login | MIT OR Apache-2.0 | Yes | Low |
 | `tauri-plugin-clipboard-manager` | 2.4.2 | Native clipboard integration | MIT OR Apache-2.0 | Yes | Low |
 | `tauri-plugin-global-shortcut` | 2.4.0 | Global shortcut support | MIT OR Apache-2.0 | Yes | Low |
 | `thiserror` | 2.0.24 | Error definitions | MIT OR Apache-2.0 | Yes | Low |
+| `time` | 0.3.54 | UTC storage, expiry and Local Link timestamps | MIT OR Apache-2.0 | Yes | Existing locked crate, UTC compatibility tested |
 | `tokio` | 1.54.2 | Async runtime | MIT | Yes | Low |
 | `uuid` | 1.24.0 | Local identifiers | MIT OR Apache-2.0 | Yes | Low |
 | `windows-sys` | 0.61.2 | Win32 text clipboard, owner query and memory handles | MIT OR Apache-2.0 | Yes, Windows only | Sensitive native I/O, isolated adapter and no raw web permission |
