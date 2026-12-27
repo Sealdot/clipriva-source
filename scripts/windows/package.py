@@ -5,9 +5,12 @@ import json
 import os
 import re
 import subprocess
+import time
 import zipfile
 from hashlib import sha256
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -20,14 +23,40 @@ def digest(data):
     return sha256(data).hexdigest()
 
 
+def download_notice(url):
+    # Only transient transport failures merit a retry. Never change origins
+    # or treat a digest mismatch as a network problem.
+    for attempt in range(4):
+        try:
+            with urlopen(url, timeout=60) as response:
+                return response.read()
+        except HTTPError as exc:
+            exc.close()
+            if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 3:
+                raise
+        except URLError as exc:
+            if not isinstance(exc.reason, (TimeoutError, ConnectionError)) or attempt == 3:
+                raise
+        except (TimeoutError, ConnectionError):
+            if attempt == 3:
+                raise
+        time.sleep(2 ** attempt)
+
+
 def fetch(cache, url, expected):
     path = cache / expected
     if not path.exists():
-        with urlopen(url, timeout=60) as response:
-            data = response.read()
+        data = download_notice(url)
         if digest(data) != expected:
             raise ValueError("Notice source digest mismatch")
-        path.write_bytes(data)
+        tmp = NamedTemporaryFile(dir=cache, delete=False)
+        pending = Path(tmp.name)
+        try:
+            with tmp:
+                tmp.write(data)
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
     data = path.read_bytes()
     if digest(data) != expected:
         raise ValueError("Notice cache digest mismatch")

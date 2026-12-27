@@ -41,11 +41,19 @@ git status --porcelain
 ```
 
 The script runs frozen pnpm installation, locked Cargo fetch, optional full checks
-(`pnpm check`, locked Cargo check, `pnpm lint:rust`, `pnpm test:rust`), target license review,
+(`python -B scripts/windows/test_package.py`, `pnpm check`, locked Cargo check,
+`pnpm lint:rust`, `pnpm test:rust`), target license review,
 `pnpm tauri build --no-bundle --ci -- --locked` and packaging. Use two Cargo jobs.
 It remaps project, Cargo and target paths, sets a fixed source epoch and passes /Brepro
 to the linker. Use fresh absolute output and target directories. Build from the exact
 commit in a clean checkout and verify the tracked and untracked status again afterwards.
+
+The two pinned notice downloads use a 60-second socket timeout. HTTP 408, 429, 500,
+502, 503, 504 and transient connection or timeout failures get at most three retries,
+after 1, 2 and 4 seconds. The packager checks SHA-256 before atomically caching
+the response and verifies cached bytes again before use. A mismatched digest,
+permanent error or exhausted retry budget stops packaging. The tests mock all I/O
+to the network. They never substitute mock licenses into the archive.
 
 Only the ZIP, .zip.sha256 and .files.sha256 belong in release assets. **Never upload
 build-cache**, target, raw package metadata, profiles, test databases, caches, logs or
