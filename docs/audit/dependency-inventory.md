@@ -1,5 +1,10 @@
 # Dependency and license inventory
 
+The 2026-12-29 [development dependency review](sbom-license-review.md#development-dependencies-2026-12-29)
+updates Vite to 8.4.6 and refreshes the locked test dependencies undici and parse5.
+All eight production Node packages retain their versions. The dated reviews below
+describe the graphs at the time of each review.
+
 Windows preview 1 uses Tauri 2.13.1, tauri-build 2.8.1, JS API 2.13.0 and time 0.3.54.
 These changes remove chrono from the lockfile as well as the active graphs.
 The minimum Rust version is 1.92. Validation uses the existing pinned Rust 1.97.1.
@@ -64,7 +69,7 @@ See [the public preview record](source-public-preview-2026-10-08.md).
 | `@vitejs/plugin-react` | 6.0.4 | Vite React integration | MIT | Yes, development | Low |
 | `jsdom` | 30.1.2 | Browser-like test environment | MIT | Yes, development | Low |
 | `typescript` | 7.0.2 | Type checking | Apache-2.0 | Yes, development | Low |
-| `vite` | 8.3.2 | Frontend development/build | MIT | Yes, development | Low |
+| `vite` | 8.4.6 | Frontend development/build | MIT | Yes, development | Low |
 | `vitest` | 5.0.4 | Test runner | MIT | Yes, development | Low |
 | `pnpm` | 11.28.6 | Isolated integrity-locked CI package-manager bootstrap; replaces vulnerable 11.9.0 tool pin | MIT | Yes, CI tooling only | Low; separately locked in tools/ci-pnpm/package-lock.json, not shipped |
 
