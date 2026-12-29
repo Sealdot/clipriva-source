@@ -40,9 +40,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: Sonoma 14 / Apple Silicon
-            runner: macos-14
-            architecture: arm64
           - label: Sequoia 15 / Apple Silicon
             runner: macos-15
             architecture: arm64

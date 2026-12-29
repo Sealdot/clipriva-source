@@ -18,13 +18,15 @@ security release their Mac supports.
 | System | Apple Silicon | Intel | Release position |
 | --- | --- | --- | --- |
 | macOS Ventura 13 | Required real-device minimum-version test | Required real-device minimum-version test | Supported minimum after its release row passes |
-| macOS Sonoma 14 | GitHub compile gate + required release smoke test | Universal artifact + release smoke test where hardware is available | Supported after its release row passes |
+| macOS Sonoma 14 | Separate Sonoma compile check and required release smoke test | Universal artifact + release smoke test where hardware is available | Supported after its release row passes |
 | macOS Sequoia 15 | GitHub compile gate + required release smoke test | GitHub compile gate + required release smoke test | Supported after its release row passes |
 | macOS Tahoe 26 | GitHub compile gate + required release smoke test | GitHub compile gate + required release smoke test on an Apple-supported Intel model | Supported after its release row passes |
 
-GitHub's standard hosted runner set currently provides Apple Silicon runners for macOS 14, 15 and
-26, plus Intel runners for macOS 15 and 26. It does not provide a standard macOS 13 runner. The
-automated workflow therefore cannot replace the Ventura 13 real-device test.
+GitHub [retired the macOS 14 runners](https://github.com/actions/runner-images/issues/13518)
+on November 2, 2026. CI runs the source checks on macOS 15 and builds on macOS 15 and 26 for
+both Apple Silicon and Intel. Before distributing a Mac binary, record a separate Apple Silicon
+build on Sonoma 14 and the required release smoke tests on Sonoma 14 and Ventura 13. Leave
+missing results unverified. The minimum deployment target remains macOS 13.0.
 
 macOS Monterey 12 and earlier are outside the support boundary. The installer declares macOS 13.0,
 so those systems must fail before launch instead of running an untested partial feature set.
