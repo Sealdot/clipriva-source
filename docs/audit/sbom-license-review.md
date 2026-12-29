@@ -1,5 +1,32 @@
 # SBOM and transitive-license review
 
+## Development dependencies (2026-12-29)
+
+On Windows x64, pnpm 11.28.6 resolved Vite 8.4.6, undici 8.14.1 and parse5
+8.1.1 with `pnpm update --lockfile-only --ignore-scripts --registry=https://registry.npmjs.org --depth Infinity vite undici parse5`.
+Only Vite changed in the direct development dependencies. The eight production
+Node packages and the Rust lockfile are unchanged.
+
+The previous full and development audits each listed the same 16 advisories
+(one critical, six high, eight moderate and one low). The production audit was
+clean. [GHSA-p4f5-76q4-ffq7](https://github.com/advisories/GHSA-p4f5-76q4-ffq7)
+concerns an exposed Vite development server. The project binds it to 127.0.0.1
+and packages static assets. No development server ran during this review.
+After the update, `pnpm audit`, `pnpm audit --dev` and `pnpm audit --prod`
+each returned zero advisories against the public npm registry.
+
+All 26 new or changed archives matched the registry and lockfile SHA-512
+integrities. Their declared licenses were MIT (24), BSD-2-Clause (1) and
+BSD-3-Clause (1). Vite's optional `napi-windows-process-start-time` 0.1.0
+contains Windows x64 and ARM64 native modules, an MIT license and no install
+script. It belongs to the build environment. The portable app requires no
+new runtime package, permission or data access.
+
+The frozen Windows installation yielded 117 Node components. The MSVC graph
+still contained 241 Rust registry packages. The license review found no missing
+metadata, unsupported licenses or restricted licenses without an alternative.
+The counts below refer to earlier snapshots.
+
 ## Windows text preview 1
 
 The locked review found 115 installed Windows pnpm components and 241 Windows MSVC Rust
