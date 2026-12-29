@@ -1,9 +1,59 @@
 # Windows preview 1 validation and known issues
 
-Public source baseline 01e3b08773bc1f305f8484830dc1609d0aeaf31b. Application version
-2.0.0-alpha.1. The Windows candidate is a separate unsigned text-only preview. Final
-commit, tool versions, counts and artifact digests belong to the external handoff for
-that exact commit. Re-run [the build and release checklist](build.md) after merging.
+## Windows preview 1 package
+
+The [x64 build](https://github.com/Sealdot/clipriva-source/actions/runs/52439507607)
+used product commit [03115c4](https://github.com/Sealdot/clipriva-source/commit/03115c47d127613d1cb45bc142791192dbcf7bc4).
+The release tag adds CI maintenance and documentation. It keeps the application code,
+dependency locks and packaging scripts from that build. Verify the portable ZIP against
+the SHA-256 in the [release notes](https://github.com/Sealdot/clipriva-source/releases/tag/v2.0.0-alpha.1-windows-preview.1).
+A separate build on Windows produced different executable bytes. Only the tested CI ZIP
+is covered by these results.
+
+### Tests on the distributed ZIP
+
+The [clipboard checks](https://github.com/Sealdot/clipriva-source/actions/runs/52441807304)
+covered 32 cases, including first-copy handling, pause and resume, source exclusions,
+delayed rendering and competing writes. The
+[integration checks](https://github.com/Sealdot/clipriva-source/actions/runs/52442226409)
+covered 12 cases, including Microsoft Pinyin on Windows Server 2022 and 2025.
+An [ARM64 Windows 11 preflight](https://github.com/Sealdot/clipriva-source/actions/runs/52443520581/job/162232130262)
+found a first-run setup window in front of the desktop. That job skipped the interactive
+cases and contributes no passes to the Windows 11 desktop results.
+
+The x64 package was also checked on a local Windows 11 x64 desktop with an
+isolated, temporary app profile, a separate WebView2 profile and synthetic text.
+This was an interactive desktop run. The hosted-only scripts remained unchanged.
+
+| Action | Observed result |
+| --- | --- |
+| Pause, resume, open and quit from the tray | No copy made while paused entered history after resuming. Open returned to the original window. Quit closed both windows and exited with code 0. |
+| Microsoft Pinyin | A real candidate selection committed Chinese text. Enter during composition kept search open, with no clipboard write or usage increase. Selection was verified from the committed text and active IME. The candidate panel itself was unavailable through UI Automation. |
+| Switch applications | Quick Paste stayed hidden. Clipboard and usage were unchanged. |
+| Click outside the popup | The separate test window received focus and Quick Paste stayed hidden. No clipboard write or usage increase occurred. |
+| Escape | Quick Paste stayed hidden. Clipboard and usage were unchanged. |
+| Restore with Enter | Two records filtered to one selected match. One Enter produced one matching clipboard write and one use on that item. The other item's usage stayed at zero. The popup stayed hidden and both row and event counts remained at two. |
+| Lock Windows | A session event and a separate session state check confirmed the lock. Both app windows were still alive. Quick Paste was hidden on all 58 samples over more than four seconds. |
+
+Capture was paused and the original clipboard was restored before the lock.
+The application remained running until the final observation. A subsequent
+cleanup check confirmed that the temporary profile and test processes were gone.
+
+An initial automation attempt stopped before the tray action. Another stopped
+before Enter because the driver could not confirm a unique result. The successful
+runs verified the actual menu owner and the selected match before acting.
+These checks cover one Windows 11 configuration. They do not establish
+compatibility with every Windows build, input method or WebView2 version.
+
+### Intermittent focus loss in a hosted test
+
+In one [Windows Server 2022 run](https://github.com/Sealdot/clipriva-source/actions/runs/52439507607/job/162223956439),
+Quick Paste closed after the test changed the search input through UI Automation
+and before it pressed Enter. The same ZIP and test passed on
+[three fresh machines](https://github.com/Sealdot/clipriva-source/actions/runs/52441355329)
+and in the [original job on retry](https://github.com/Sealdot/clipriva-source/actions/runs/52439507607/job/162225639132).
+The cause remains unknown. If the popup closes unexpectedly, reopen Quick Paste,
+repeat the search and check the selection before pressing Enter.
 
 ## Repeatable tests
 

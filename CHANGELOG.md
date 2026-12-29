@@ -6,7 +6,10 @@ All notable changes to ClipRiva are documented in this file. The format follows
 
 ## [Unreleased]
 
-### Windows preview 1
+## [2.0.0-alpha.1 Windows preview 1](https://github.com/Sealdot/clipriva-source/releases/tag/v2.0.0-alpha.1-windows-preview.1) - 2026-12-29
+
+Unsigned, portable Windows 11 x64 prerelease. The interface is in Simplified Chinese.
+Microsoft Edge WebView2 Runtime is required. The macOS source preview is unchanged.
 
 - Add an opt-in Windows 11 x64 text history workspace and tray, pause/resume, exclusion handling,
   key conflict recovery, Quick Paste clipboard restoration and recycle-bin controls.

@@ -11,8 +11,13 @@ Local Link、账号、自动化 CLI 或开机启动。
 启用或恢复采集时若剪贴板正被占用，为避免补录旧内容，应用会跳过首次能确认写入完成的值。
 若新内容未出现，请再复制一次。手动恢复时若提示剪贴板正被占用，请等来源应用完成后再试。
 
-预览版未签名。请仅使用本项目[发布页](https://github.com/Sealdot/clipriva-source/releases)中经过复核的
-Windows ZIP。另见[构建说明](docs/windows/build.md)和[验收范围与限制](docs/windows/validation.md)。
+[下载 Windows x64 便携预览版 1](https://github.com/Sealdot/clipriva-source/releases/download/v2.0.0-alpha.1-windows-preview.1/ClipRiva-2.0.0-alpha.1-windows-preview.1-win-x64.zip) · [发行说明与校验文件](https://github.com/Sealdot/clipriva-source/releases/tag/v2.0.0-alpha.1-windows-preview.1)
+
+预览版未签名，需要 Microsoft Edge WebView2 Runtime。解压前请核对 ZIP 的 SHA-256。
+
+`4c49cbd94fb57c523887ba7b413ef83b9baf5940b11ffb3f21a5f4820e1a210b`
+
+另见[构建说明](docs/windows/build.md)和[验收范围与限制](docs/windows/validation.md)。
 
 ## macOS 源码预览
 

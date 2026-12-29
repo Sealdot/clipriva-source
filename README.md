@@ -13,7 +13,12 @@ If the clipboard is busy when capture starts or resumes, the first completed val
 the app can verify is skipped for privacy. Copy again if needed.
 If a restore reports a busy clipboard, retry manually once the source app finishes.
 See [build and testing](docs/windows/build.md) and [known limitations](docs/windows/validation.md).
-Only use an independently verified Windows ZIP from this project's [Releases](https://github.com/Sealdot/clipriva-source/releases).
+
+[Download Windows preview 1 for x64](https://github.com/Sealdot/clipriva-source/releases/download/v2.0.0-alpha.1-windows-preview.1/ClipRiva-2.0.0-alpha.1-windows-preview.1-win-x64.zip) · [Release notes and checksums](https://github.com/Sealdot/clipriva-source/releases/tag/v2.0.0-alpha.1-windows-preview.1)
+
+Verify the ZIP with SHA-256 before extracting it. The portable app is unsigned and requires Microsoft Edge WebView2 Runtime.
+
+`4c49cbd94fb57c523887ba7b413ef83b9baf5940b11ffb3f21a5f4820e1a210b`
 
 ## macOS source preview
 
