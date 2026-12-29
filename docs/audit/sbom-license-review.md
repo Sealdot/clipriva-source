@@ -17,6 +17,23 @@ unmodified MPL-2.0 components. The ZIP provides their source locations, license 
 separate Microsoft loader attribution. See [the Windows record](../windows/validation.md).
 This is separate from security review and from verification of the final signed or published artifact.
 
+### GTK lockfile review (2026-12-29)
+
+The crates.io index marked field-offset 0.3.6 and 0.3.7 as yanked. The lock now
+selects 0.3.8 for gtk 0.19.0. Its archive SHA-256 matches the registry entry,
+`ad8997c5852f91b33ca373ba3682ce7bb3f17e42f92b801a138cd9ecec0b596c`.
+The crate retains MIT OR Apache-2.0 licensing and drops its rustc_version edge.
+No other package version changed. All 503 locked registry archives matched
+their index checksums. The GTK dependency is absent from the Windows MSVC,
+macOS ARM64 and macOS Intel graphs. Direct dependencies and shipped Windows
+notice requirements are unchanged.
+
+A registry withdrawal can have a null advisory. The gate blocks yanked packages
+even outside the current target, missing IDs, malformed records and unreviewed
+warnings. Run `python3 -B scripts/test_review_rust_advisories.py` to exercise the
+policy with synthetic reports. For a release review use a fresh crates.io index
+and RustSec database. A cached index may predate a withdrawal.
+
 ## Remaining PRs rerun (2026-10-16)
 
 [The compatibility review](remaining-prs-review-2026-10-16.md) records 117 installed Node
