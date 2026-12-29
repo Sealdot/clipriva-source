@@ -1,87 +1,159 @@
-name: Preserve the verified Windows QA input and check the hosted image
+name: Validate hosted Mac release checks against the frozen Windows candidate
 on:
   push:
     branches: [codex/verify-windows-cbf5db7]
 permissions:
-  actions: read
   contents: read
 env:
   CANDIDATE: b3de541a7da7b8bc30c3cf6bfc7914766891ade5
 jobs:
-  retain:
-    name: Preserve the exact QA package and check image metadata only
-    runs-on: windows-11-arm
-    timeout-minutes: 6
+  verify:
+    name: Verify macOS build
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
-      - name: Check the assigned Windows image without starting the app
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_REPOSITORY -cne 'Sealdot/clipriva-source' -or
-              $env:GITHUB_REF -cne 'refs/heads/codex/verify-windows-cbf5db7' -or
-              $env:GITHUB_EVENT_NAME -ne 'push' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
-              $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'ARM64') { throw 'Unexpected guest' }
-          $os = Get-CimInstance -ClassName Win32_OperatingSystem
-          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) { throw 'Expected Windows 11' }
-          $policy = Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name DisablePrivacyExperience -ErrorAction SilentlyContinue
-          $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-          $firstLogon = @(Get-Process -Name WWAHost,FirstLogonAnim,CloudExperienceHostBroker -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }).Count
-          "QA inventory image=$env:ImageOS version=$env:ImageVersion build=$($os.BuildNumber) imageFix=$($policy -eq 1) setupHosts=$firstLogon"
-          "Inventory only. No interaction test or release in this run." >> $env:GITHUB_STEP_SUMMARY
-      - name: Download the verified artifact from the original Windows build
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: win-x64-review
-          run-id: 52098472893
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/review
-      - name: Check both manifests, all eight entries and the exact reviewed binary
-        shell: pwsh
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - name: Verify the candidate checkout
         run: |
-          $ErrorActionPreference = 'Stop'
-          $base = 'ClipRiva-2.0.0-alpha.1-windows-preview.1-win-x64'
-          $inputDir = Join-Path $env:RUNNER_TEMP 'review'
-          $expected = @{
-            "$base.zip" = 'ff86c17fde965234f046bf83a277f23834ddbf91c69270bdbaef7d648b1a2f64'
-            "$base.zip.sha256" = '7e83bed06739a32896d793b5474ebf223b08af2b1bdb225a59e719a57c57f86e'
-            "$base.files.sha256" = '68a58f7b79f353bef9cb0f1d5d57ab1e0a0891c14851d5baeb1c7e41c10e514a'
-            'dependency-licenses.json' = '503a26bbbe63e734887df6fc2c3737f7d083e924ffcbe891c12e9cac74c1616b'
-          }
-          $files = @(Get-ChildItem -LiteralPath $inputDir -Force)
-          if ($files.Count -ne $expected.Count) { throw 'Unexpected QA archive' }
-          foreach ($f in $files) {
-            if ($f.PSIsContainer -or $f.LinkType -or $f.Name -cnotin $expected.Keys -or
-                (Get-FileHash -LiteralPath $f.FullName).Hash -ne $expected[$f.Name]) { throw 'Input mismatch' }
-          }
-          $manifest = @{}
-          foreach ($line in [IO.File]::ReadAllLines("$inputDir/$base.files.sha256")) {
-            if ($line -cnotmatch '^([0-9a-f]{64})  ([0-9]+)  ([a-zA-Z0-9._-]+)$') { throw 'Unexpected row' }
-            $manifest.Add($Matches[3], @($Matches[1],[long]$Matches[2]))
-          }
-          $zip = [IO.Compression.ZipFile]::OpenRead("$inputDir/$base.zip")
-          try {
-            if ($zip.Entries.Count -ne 8 -or $manifest.Count -ne 8 -or
-                $manifest['ClipRiva.exe'][0] -cne '5f1eaf3919757c3e911e001f2f65a7825ea436aad3e9d05f1f1992900701ff45') { throw 'Unexpected package' }
-            foreach ($entry in $zip.Entries) {
-              $file = $entry.FullName
-              if ($file -cnotin $manifest.Keys -or $entry.Length -ne $manifest[$file][1]) { throw 'File mismatch' }
-              $stream = $entry.Open()
-              try { $hex = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) }
-              finally { $stream.Dispose() }
-              if ($hex -ne $manifest[$file][0]) { throw 'File checksum mismatch' }
-              $manifest.Remove($file)
-            }
-            if ($manifest.Count) { throw 'Incomplete archive' }
-          } finally { $zip.Dispose() }
-          "PASS same QA input candidate=$env:CANDIDATE entries=8 zip=$($expected["$base.zip"])"
-      - name: Keep only this package and its two checksum files for pending GUI checks
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          test ! -f .env
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          name: win-x64-review
-          retention-days: 30
-          compression-level: 0
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/review/ClipRiva-2.0.0-alpha.1-windows-preview.1-win-x64.zip
-            ${{ runner.temp }}/review/ClipRiva-2.0.0-alpha.1-windows-preview.1-win-x64.zip.sha256
-            ${{ runner.temp }}/review/ClipRiva-2.0.0-alpha.1-windows-preview.1-win-x64.files.sha256
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Set up pinned pnpm
+        shell: bash
+        run: |
+          set -euo pipefail
+          bootstrap="$RUNNER_TEMP/clipriva-ci-pnpm"
+          mkdir -p "$bootstrap"
+          cp tools/ci-pnpm/package.json tools/ci-pnpm/package-lock.json "$bootstrap/"
+          npm ci --prefix "$bootstrap" --ignore-scripts --registry=https://registry.npmjs.org
+          node -e 'const fs = require("node:fs"); const expected = require("./package.json").packageManager; const actual = "pnpm@" + JSON.parse(fs.readFileSync(process.argv[1])).version; if (actual !== expected) throw new Error("CI pnpm pin mismatch");' "$bootstrap/node_modules/pnpm/package.json"
+          printf '%s\n' "$bootstrap/node_modules/.bin" >> "$GITHUB_PATH"
+          "$bootstrap/node_modules/.bin/pnpm" --version
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check frontend formatting and lint
+        run: pnpm lint
+      - name: Check TypeScript
+        run: pnpm typecheck
+      - name: Check source version agreement
+        run: node scripts/check-release-version.mjs
+      - name: Run frontend tests
+        run: pnpm test
+      - name: Build frontend
+        run: pnpm build
+      - name: Collect locked target dependency evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence_dir="$RUNNER_TEMP/clipriva-source-evidence"
+          mkdir -p "$evidence_dir"
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          test -n "$target"
+          pnpm licenses list --json > "$RUNNER_TEMP/clipriva-node-licenses.json"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --all-features \
+            --filter-platform "$target" --format-version 1 > "$RUNNER_TEMP/clipriva-cargo-metadata.json"
+          python3 scripts/review-dependency-licenses.py \
+            --node-metadata "$RUNNER_TEMP/clipriva-node-licenses.json" \
+            --cargo-metadata "$RUNNER_TEMP/clipriva-cargo-metadata.json" \
+            --target "$target" --commit "$CANDIDATE" --output "$evidence_dir"
+          cargo metadata --manifest-path src-tauri/Cargo.toml --locked --all-features \
+            --format-version 1 > "$RUNNER_TEMP/clipriva-cargo-all-metadata.json"
+          python3 scripts/review-dependency-licenses.py \
+            --node-metadata "$RUNNER_TEMP/clipriva-node-licenses.json" \
+            --cargo-metadata "$RUNNER_TEMP/clipriva-cargo-all-metadata.json" \
+            --target all-platforms --commit "$CANDIDATE" --output "$evidence_dir/all-platforms"
+          pnpm audit --prod --registry=https://registry.npmjs.org --json \
+            > "$evidence_dir/node-production-audit.json"
+          {
+            printf 'commit=%s\ntarget=%s\n' "$CANDIDATE" "$target"
+            node --version
+            pnpm --version
+            rustc --version
+            cargo --version
+            sw_vers
+            xcodebuild -version
+          } > "$evidence_dir/environment.txt"
+      - name: Audit Rust lockfile against RustSec
+        run: bash scripts/audit-rust.sh
+      - name: Check Rust formatting and lint
+        run: |
+          cargo fmt --manifest-path src-tauri/Cargo.toml --check
+          cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets --all-features -- -D warnings
+      - name: Run Rust tests
+        run: pnpm test:rust
+      - name: Run explicitly ignored release-mode benchmarks
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release -- --ignored --nocapture
+      - name: Verify source tree remains clean
+        shell: bash
+        run: |
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+  native-build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Sequoia 15 / Apple Silicon
+            runner: macos-15
+            architecture: arm64
+          - label: Tahoe 26 / Apple Silicon
+            runner: macos-26
+            architecture: arm64
+          - label: Sequoia 15 / Intel
+            runner: macos-15-intel
+            architecture: x86_64
+          - label: Tahoe 26 / Intel
+            runner: macos-26-intel
+            architecture: x86_64
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+      - name: Verify the candidate checkout
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"
+          test ! -f .env
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Set up pinned pnpm
+        shell: bash
+        run: |
+          set -euo pipefail
+          bootstrap="$RUNNER_TEMP/clipriva-ci-pnpm"
+          mkdir -p "$bootstrap"
+          cp tools/ci-pnpm/package.json tools/ci-pnpm/package-lock.json "$bootstrap/"
+          npm ci --prefix "$bootstrap" --ignore-scripts --registry=https://registry.npmjs.org
+          node -e 'const fs = require("node:fs"); const expected = require("./package.json").packageManager; const actual = "pnpm@" + JSON.parse(fs.readFileSync(process.argv[1])).version; if (actual !== expected) throw new Error("CI pnpm pin mismatch");' "$bootstrap/node_modules/pnpm/package.json"
+          printf '%s\n' "$bootstrap/node_modules/.bin" >> "$GITHUB_PATH"
+          "$bootstrap/node_modules/.bin/pnpm" --version
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build frontend
+        run: pnpm build
+      - name: Build native application
+        run: cargo build --manifest-path src-tauri/Cargo.toml --locked --bin clipriva
+      - name: Verify native architecture and deployment target
+        env:
+          EXPECTED_ARCHITECTURE: ${{ matrix.architecture }}
+        run: scripts/verify-macos-native-build.sh
+      - name: Check that the source tree is unchanged
+        run: test -z "$(git status --porcelain=v1 --untracked-files=all)"
