@@ -1,4 +1,4 @@
-name: Prepare and run pending Windows 11 checks only on a ready desktop
+name: Measure the live Windows 11 desktop before running seven acceptance checks
 on:
   push:
     branches: [codex/verify-windows-cbf5db7]
@@ -84,13 +84,15 @@ jobs:
           $ready=$false
           $nodes=0
           $pending=0
-          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$' -and [version]$env:ImageVersion -gt [version]'20261213.244.1') {
+          $consecutive=0
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GuestForeground { [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId); public static uint Owner() { uint id; return GetWindowThreadProcessId(GetForegroundWindow(),out id)==0 ? 0u : id; } }'
+          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$') {
             for ($i=0; $i -lt 12; $i++) {
               if ($i) { Start-Sleep -Seconds 5 }
+              $frontOwner=[GuestForeground]::Owner()
               $setup=@(Get-Process -Name 'wwahost','firstlogonanim','cloudexperiencehostbroker','cloudexperiencehost','useroobebroker','oobenetworkconnectionflow','oobeldr','consent','logonui' -ErrorAction SilentlyContinue |
-                Where-Object { $_.SessionId -eq $session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+                Where-Object { $_.SessionId -eq $session -and ($_.Id -eq $frontOwner -or $_.MainWindowHandle -ne [IntPtr]::Zero) })
               $pending=$setup.Count
-              if ($pending) { continue }
               $ids=@(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
               $nodes=0
               try {
@@ -102,7 +104,10 @@ jobs:
                   }
                 }
               } catch [Windows.Automation.ElementNotAvailableException] { $nodes=0 }
-              if ($nodes -gt 0) { $ready=$true; break }
+              $setupActive=$frontOwner -in @($setup | ForEach-Object { $_.Id })
+              if ($frontOwner -gt 0 -and $pending -eq 0 -and $nodes -gt 0) { $consecutive++ } else { $consecutive=0 }
+              Write-Host "QA desktop sample=$i setupWindows=$pending setupActive=$setupActive taskbarNodes=$nodes stable=$consecutive"
+              if ($consecutive -ge 3) { $ready=$true; break }
             }
           }
           Write-Host "QA inventory image=$env:ImageOS version=$env:ImageVersion build=$($os.BuildNumber) setupWindows=$pending taskbarNodes=$nodes desktopReady=$ready"
@@ -143,13 +148,15 @@ jobs:
           $ready=$false
           $nodes=0
           $pending=0
-          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$' -and [version]$env:ImageVersion -gt [version]'20261213.244.1') {
+          $consecutive=0
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GuestForeground { [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId); public static uint Owner() { uint id; return GetWindowThreadProcessId(GetForegroundWindow(),out id)==0 ? 0u : id; } }'
+          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$') {
             for ($i=0; $i -lt 12; $i++) {
               if ($i) { Start-Sleep -Seconds 5 }
+              $frontOwner=[GuestForeground]::Owner()
               $setup=@(Get-Process -Name 'wwahost','firstlogonanim','cloudexperiencehostbroker','cloudexperiencehost','useroobebroker','oobenetworkconnectionflow','oobeldr','consent','logonui' -ErrorAction SilentlyContinue |
-                Where-Object { $_.SessionId -eq $session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+                Where-Object { $_.SessionId -eq $session -and ($_.Id -eq $frontOwner -or $_.MainWindowHandle -ne [IntPtr]::Zero) })
               $pending=$setup.Count
-              if ($pending) { continue }
               $ids=@(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
               $nodes=0
               try {
@@ -161,7 +168,10 @@ jobs:
                   }
                 }
               } catch [Windows.Automation.ElementNotAvailableException] { $nodes=0 }
-              if ($nodes -gt 0) { $ready=$true; break }
+              $setupActive=$frontOwner -in @($setup | ForEach-Object { $_.Id })
+              if ($frontOwner -gt 0 -and $pending -eq 0 -and $nodes -gt 0) { $consecutive++ } else { $consecutive=0 }
+              Write-Host "QA desktop sample=$i setupWindows=$pending setupActive=$setupActive taskbarNodes=$nodes stable=$consecutive"
+              if ($consecutive -ge 3) { $ready=$true; break }
             }
           }
           Write-Host "QA inventory image=$env:ImageOS version=$env:ImageVersion build=$($os.BuildNumber) setupWindows=$pending taskbarNodes=$nodes desktopReady=$ready"
@@ -838,13 +848,15 @@ jobs:
           $ready=$false
           $nodes=0
           $pending=0
-          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$' -and [version]$env:ImageVersion -gt [version]'20261213.244.1') {
+          $consecutive=0
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GuestForeground { [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId); public static uint Owner() { uint id; return GetWindowThreadProcessId(GetForegroundWindow(),out id)==0 ? 0u : id; } }'
+          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$') {
             for ($i=0; $i -lt 12; $i++) {
               if ($i) { Start-Sleep -Seconds 5 }
+              $frontOwner=[GuestForeground]::Owner()
               $setup=@(Get-Process -Name 'wwahost','firstlogonanim','cloudexperiencehostbroker','cloudexperiencehost','useroobebroker','oobenetworkconnectionflow','oobeldr','consent','logonui' -ErrorAction SilentlyContinue |
-                Where-Object { $_.SessionId -eq $session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+                Where-Object { $_.SessionId -eq $session -and ($_.Id -eq $frontOwner -or $_.MainWindowHandle -ne [IntPtr]::Zero) })
               $pending=$setup.Count
-              if ($pending) { continue }
               $ids=@(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
               $nodes=0
               try {
@@ -856,7 +868,10 @@ jobs:
                   }
                 }
               } catch [Windows.Automation.ElementNotAvailableException] { $nodes=0 }
-              if ($nodes -gt 0) { $ready=$true; break }
+              $setupActive=$frontOwner -in @($setup | ForEach-Object { $_.Id })
+              if ($frontOwner -gt 0 -and $pending -eq 0 -and $nodes -gt 0) { $consecutive++ } else { $consecutive=0 }
+              Write-Host "QA desktop sample=$i setupWindows=$pending setupActive=$setupActive taskbarNodes=$nodes stable=$consecutive"
+              if ($consecutive -ge 3) { $ready=$true; break }
             }
           }
           Write-Host "QA inventory image=$env:ImageOS version=$env:ImageVersion build=$($os.BuildNumber) setupWindows=$pending taskbarNodes=$nodes desktopReady=$ready"
@@ -1664,13 +1679,15 @@ jobs:
           $ready=$false
           $nodes=0
           $pending=0
-          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$' -and [version]$env:ImageVersion -gt [version]'20261213.244.1') {
+          $consecutive=0
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GuestForeground { [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId); public static uint Owner() { uint id; return GetWindowThreadProcessId(GetForegroundWindow(),out id)==0 ? 0u : id; } }'
+          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$') {
             for ($i=0; $i -lt 12; $i++) {
               if ($i) { Start-Sleep -Seconds 5 }
+              $frontOwner=[GuestForeground]::Owner()
               $setup=@(Get-Process -Name 'wwahost','firstlogonanim','cloudexperiencehostbroker','cloudexperiencehost','useroobebroker','oobenetworkconnectionflow','oobeldr','consent','logonui' -ErrorAction SilentlyContinue |
-                Where-Object { $_.SessionId -eq $session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+                Where-Object { $_.SessionId -eq $session -and ($_.Id -eq $frontOwner -or $_.MainWindowHandle -ne [IntPtr]::Zero) })
               $pending=$setup.Count
-              if ($pending) { continue }
               $ids=@(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
               $nodes=0
               try {
@@ -1682,7 +1699,10 @@ jobs:
                   }
                 }
               } catch [Windows.Automation.ElementNotAvailableException] { $nodes=0 }
-              if ($nodes -gt 0) { $ready=$true; break }
+              $setupActive=$frontOwner -in @($setup | ForEach-Object { $_.Id })
+              if ($frontOwner -gt 0 -and $pending -eq 0 -and $nodes -gt 0) { $consecutive++ } else { $consecutive=0 }
+              Write-Host "QA desktop sample=$i setupWindows=$pending setupActive=$setupActive taskbarNodes=$nodes stable=$consecutive"
+              if ($consecutive -ge 3) { $ready=$true; break }
             }
           }
           Write-Host "QA inventory image=$env:ImageOS version=$env:ImageVersion build=$($os.BuildNumber) setupWindows=$pending taskbarNodes=$nodes desktopReady=$ready"
@@ -2390,13 +2410,15 @@ jobs:
           $ready=$false
           $nodes=0
           $pending=0
-          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$' -and [version]$env:ImageVersion -gt [version]'20261213.244.1') {
+          $consecutive=0
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GuestForeground { [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId); public static uint Owner() { uint id; return GetWindowThreadProcessId(GetForegroundWindow(),out id)==0 ? 0u : id; } }'
+          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$') {
             for ($i=0; $i -lt 12; $i++) {
               if ($i) { Start-Sleep -Seconds 5 }
+              $frontOwner=[GuestForeground]::Owner()
               $setup=@(Get-Process -Name 'wwahost','firstlogonanim','cloudexperiencehostbroker','cloudexperiencehost','useroobebroker','oobenetworkconnectionflow','oobeldr','consent','logonui' -ErrorAction SilentlyContinue |
-                Where-Object { $_.SessionId -eq $session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+                Where-Object { $_.SessionId -eq $session -and ($_.Id -eq $frontOwner -or $_.MainWindowHandle -ne [IntPtr]::Zero) })
               $pending=$setup.Count
-              if ($pending) { continue }
               $ids=@(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
               $nodes=0
               try {
@@ -2408,7 +2430,10 @@ jobs:
                   }
                 }
               } catch [Windows.Automation.ElementNotAvailableException] { $nodes=0 }
-              if ($nodes -gt 0) { $ready=$true; break }
+              $setupActive=$frontOwner -in @($setup | ForEach-Object { $_.Id })
+              if ($frontOwner -gt 0 -and $pending -eq 0 -and $nodes -gt 0) { $consecutive++ } else { $consecutive=0 }
+              Write-Host "QA desktop sample=$i setupWindows=$pending setupActive=$setupActive taskbarNodes=$nodes stable=$consecutive"
+              if ($consecutive -ge 3) { $ready=$true; break }
             }
           }
           Write-Host "QA inventory image=$env:ImageOS version=$env:ImageVersion build=$($os.BuildNumber) setupWindows=$pending taskbarNodes=$nodes desktopReady=$ready"
@@ -3180,13 +3205,15 @@ jobs:
           $ready=$false
           $nodes=0
           $pending=0
-          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$' -and [version]$env:ImageVersion -gt [version]'20261213.244.1') {
+          $consecutive=0
+          Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class GuestForeground { [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId); public static uint Owner() { uint id; return GetWindowThreadProcessId(GetForegroundWindow(),out id)==0 ? 0u : id; } }'
+          if ($env:ImageVersion -match '^[0-9]{8}\.\d+\.\d+$') {
             for ($i=0; $i -lt 12; $i++) {
               if ($i) { Start-Sleep -Seconds 5 }
+              $frontOwner=[GuestForeground]::Owner()
               $setup=@(Get-Process -Name 'wwahost','firstlogonanim','cloudexperiencehostbroker','cloudexperiencehost','useroobebroker','oobenetworkconnectionflow','oobeldr','consent','logonui' -ErrorAction SilentlyContinue |
-                Where-Object { $_.SessionId -eq $session -and $_.MainWindowHandle -ne [IntPtr]::Zero })
+                Where-Object { $_.SessionId -eq $session -and ($_.Id -eq $frontOwner -or $_.MainWindowHandle -ne [IntPtr]::Zero) })
               $pending=$setup.Count
-              if ($pending) { continue }
               $ids=@(Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session } | ForEach-Object { $_.Id })
               $nodes=0
               try {
@@ -3198,7 +3225,10 @@ jobs:
                   }
                 }
               } catch [Windows.Automation.ElementNotAvailableException] { $nodes=0 }
-              if ($nodes -gt 0) { $ready=$true; break }
+              $setupActive=$frontOwner -in @($setup | ForEach-Object { $_.Id })
+              if ($frontOwner -gt 0 -and $pending -eq 0 -and $nodes -gt 0) { $consecutive++ } else { $consecutive=0 }
+              Write-Host "QA desktop sample=$i setupWindows=$pending setupActive=$setupActive taskbarNodes=$nodes stable=$consecutive"
+              if ($consecutive -ge 3) { $ready=$true; break }
             }
           }
           Write-Host "QA inventory image=$env:ImageOS version=$env:ImageVersion build=$($os.BuildNumber) setupWindows=$pending taskbarNodes=$nodes desktopReady=$ready"
